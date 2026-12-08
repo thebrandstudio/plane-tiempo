@@ -38,6 +38,8 @@ def fake_plane(monkeypatch):
            "labels": {"l1": "Insumo"}, "modules": {"m1": "Diseño", "m2": "Desarrollo"},
            "issue_modules": {I1: ["m1"], I2: ["m2"]}, "loaded_at": 1e12}
     monkeypatch.setattr(api, "project_index", lambda pid, force=False: idx)
+    monkeypatch.setattr(api, "_cached_index", lambda pid: idx if pid == P1 else None)
+    monkeypatch.setattr(api, "_get", lambda path, params=None: (_ for _ in ()).throw(__import__("app.plane", fromlist=["NotFound"]).NotFound(path)))
     sent = []
     monkeypatch.setattr(notify, "send", lambda to, subject, body: sent.append((to, subject, body)) or True)
     yield sent
@@ -189,6 +191,8 @@ def test_respaldo_con_sesion(monkeypatch, fake_plane):
     real_index = api.project_index
     monkeypatch.setattr(api, "project_index",
                         lambda pid, force=False: (_ for _ in ()).throw(NotFound(pid)) if pid == P2 else real_index(pid))
+    real_cached = api._cached_index
+    monkeypatch.setattr(api, "_cached_index", lambda pid: None if pid == P2 else real_cached(pid))
     with client("diego") as c:
         r = c.post("/tiempo/api/entries", json={"project_id": P2, "issue_id": I3, "minutes": 60}, headers=ORIGIN)
         assert r.status_code == 200, r.text
@@ -289,3 +293,24 @@ def test_sesion_sin_proyecto_en_url(monkeypatch):
     monkeypatch.setattr(pl.httpx, "Client", C)
     item = pl.resolve_with_session("session-id=x", None, I9, None)
     assert item["project_id"] == P9 and item["key"] == "TEST-3" and item["project_name"] == "test"
+
+
+def test_subtarea_nueva_no_recarga_el_proyecto(monkeypatch, fake_plane):
+    """Una tarea que no está en caché se pide sola; nunca se vuelve a descargar el proyecto completo."""
+    from app.plane import PlaneAPI
+    p = PlaneAPI()
+    llamadas = []
+    idx = {"issues": {}, "labels": {"l1": "Insumo"}, "modules": {}, "issue_modules": {}, "loaded_at": 0}
+    p._indexes[P1] = (0, idx)  # caché vencida
+    monkeypatch.setattr(p, "projects", lambda force=False: {P1: {"id": P1, "name": "Vittali", "identifier": "VITT"}})
+
+    def get(path, params=None):
+        llamadas.append(path)
+        return {"id": "sub-1", "name": "Subtarea", "sequence_id": 77, "labels": ["l1"]}
+
+    monkeypatch.setattr(p, "_get", get)
+    monkeypatch.setattr(p, "project_index", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no debe recargar")))
+    r = p.resolve(project_id=P1, issue_id="sub-1")
+    assert r["key"] == "VITT-77" and r["labels"] == ["Insumo"] and llamadas == [f"/projects/{P1}/issues/sub-1/"]
+    r2 = p.resolve(project_id=P1, issue_id="sub-1")  # ahora sale de caché
+    assert r2["key"] == "VITT-77" and len(llamadas) == 1

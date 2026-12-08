@@ -102,12 +102,7 @@ class PlaneAPI:
             raise
 
     def _load_index(self, project_id: str) -> dict:
-        issues = {}
-        for it in self._list(f"/projects/{project_id}/issues/"):
-            labels = it.get("labels") or it.get("label_ids") or []
-            labels = [l["id"] if isinstance(l, dict) else l for l in labels]
-            issues[str(it["id"])] = {"name": it.get("name", ""), "seq": it.get("sequence_id"),
-                                     "labels": [str(l) for l in labels]}
+        issues = {str(it["id"]): self._info(it) for it in self._list(f"/projects/{project_id}/issues/")}
         labels = {str(l["id"]): l.get("name", "") for l in self._list(f"/projects/{project_id}/labels/")}
         modules: dict[str, str] = {}
         issue_modules: dict[str, list[str]] = {}
@@ -146,57 +141,97 @@ class PlaneAPI:
             return f"{p['identifier']}-{seq}"
         return None
 
+    def _cached_index(self, project_id: str) -> dict | None:
+        """Índice en caché (aunque esté vencido) sin pedir nada a Plane."""
+        with self._lock:
+            hit = self._indexes.get(project_id)
+        return hit[1] if hit else None
+
     def _result(self, project_id: str, issue_id: str, info: dict) -> dict:
-        idx = self.project_index(project_id)
+        idx = self._cached_index(project_id) or {"modules": {}, "issue_modules": {}, "labels": {}}
+        mods = info.get("modules")
+        if mods is None:
+            mods = [idx["modules"].get(m, "") for m in idx["issue_modules"].get(issue_id, [])]
         return {"project_id": project_id, "issue_id": issue_id, "name": info["name"],
                 "key": self._key(project_id, info["seq"]),
                 "project_name": self.projects().get(project_id, {}).get("name", ""),
-                "modules": [idx["modules"].get(m, "") for m in idx["issue_modules"].get(issue_id, [])],
-                "labels": [idx["labels"].get(l, "") for l in info["labels"]],
+                "modules": [m for m in mods if m],
+                "labels": [idx["labels"].get(l, "") for l in info["labels"] if idx["labels"].get(l)],
                 "via": "api_key"}
 
-    def _lookup(self, project_id: str, issue_id: str) -> dict | None:
-        idx = self.project_index(project_id)
-        info = idx["issues"].get(issue_id)
-        if info is None and time.time() - idx["loaded_at"] > 30:
-            # elemento recién creado: refresca una vez
-            info = self.project_index(project_id, force=True)["issues"].get(issue_id)
-        return self._result(project_id, issue_id, info) if info else None
+    @staticmethod
+    def _info(it: dict) -> dict:
+        labels = it.get("labels") or it.get("label_ids") or []
+        return {"name": it.get("name", ""), "seq": it.get("sequence_id"),
+                "labels": [str(l["id"] if isinstance(l, dict) else l) for l in labels]}
+
+    def _remember(self, project_id: str, issue_id: str, info: dict) -> None:
+        idx = self._cached_index(project_id)
+        if idx is not None:
+            with self._lock:
+                idx["issues"][issue_id] = info
+
+    def _fetch_issue(self, project_id: str, issue_id: str) -> dict | None:
+        """Una sola petición por el elemento (nunca se descarga el proyecto completo por una tarea)."""
+        if self._denied.get(project_id, 0) > time.time():
+            raise NotFound(project_id)
+        try:
+            it = self._get(f"/projects/{project_id}/issues/{issue_id}/")
+        except NotFound:
+            return None
+        info = self._info(it)
+        self._remember(project_id, issue_id, info)
+        return info
 
     def resolve(self, project_id: str | None = None, issue_id: str | None = None,
                 key: str | None = None) -> dict:
-        """Encuentra un elemento por (proyecto, id), por id solo, o por clave tipo VITT-42."""
+        """Encuentra un elemento por (proyecto, id), por id solo, o por clave tipo VITT-42.
+
+        Usa lo que haya en caché y, si falta, pide solo ese elemento: abrir tareas y subtareas no debe
+        cargar a la API de Plane (que puede tener un solo worker).
+        """
         if issue_id and project_id:
-            hit = self._lookup(project_id, issue_id)
-            if hit:
-                return hit
+            idx = self._cached_index(project_id)
+            info = idx["issues"].get(issue_id) if idx else None
+            if info is None:
+                info = self._fetch_issue(project_id, issue_id)
+            if info:
+                return self._result(project_id, issue_id, info)
             raise NotFound(issue_id)
         if key:
             ident, _, seq = key.upper().rpartition("-")
-            projects = self.projects()
-            pid = next((p["id"] for p in projects.values() if p["identifier"] == ident), None)
-            if pid is None:
-                pid = next((p["id"] for p in self.projects(force=True).values() if p["identifier"] == ident), None)
-            if pid is None or not seq.isdigit():
+            if not ident or not seq.isdigit():
                 raise NotFound(key)
-            for force in (False, True):
-                idx = self.project_index(pid, force=force)
+            pid = next((p["id"] for p in self.projects().values() if p["identifier"] == ident), None)
+            if pid is None:
+                raise NotFound(key)
+            idx = self._cached_index(pid)
+            if idx:
                 for iid, info in idx["issues"].items():
                     if str(info["seq"]) == seq:
                         return self._result(pid, iid, info)
+            if self._denied.get(pid, 0) > time.time():
+                raise NotFound(key)
+            for path in (f"/work-items/{key.upper()}/", f"/issues/{key.upper()}/"):
+                try:
+                    it = self._get(path)
+                except NotFound:
+                    continue
+                except Exception:
+                    break
+                if it and it.get("id"):
+                    info = self._info(it)
+                    iid = str(it["id"])
+                    self._remember(pid, iid, info)
+                    return self._result(pid, iid, info)
             raise NotFound(key)
         if issue_id:
-            # sin proyecto (vistas de workspace): busca primero en lo que ya está en caché
+            # sin proyecto (vistas del workspace): solo lo que ya está en caché; si no, el respaldo
+            # con la sesión de la persona lo busca
             with self._lock:
-                cached = list(self._indexes.keys())
-            for pid in cached:
-                info = self.project_index(pid)["issues"].get(issue_id)
-                if info:
-                    return self._result(pid, issue_id, info)
-            for pid in self.projects():
-                if pid in cached:
-                    continue
-                info = self.project_index(pid)["issues"].get(issue_id)
+                cached = [(pid, v[1]) for pid, v in self._indexes.items()]
+            for pid, idx in cached:
+                info = idx["issues"].get(issue_id)
                 if info:
                     return self._result(pid, issue_id, info)
             raise NotFound(issue_id)

@@ -37,8 +37,8 @@ def enrich(entries: list[dict]) -> list[dict]:
     for e in entries:
         pid = e["project_id"]
         if pid not in indexes:
-            try:
-                indexes[pid] = api.project_index(pid)
+            try:  # primero la caché (la precarga la mantiene); solo si no hay, se pide a Plane
+                indexes[pid] = api._cached_index(pid) or api.project_index(pid)
             except Exception:
                 indexes[pid] = None
         idx = indexes[pid]
