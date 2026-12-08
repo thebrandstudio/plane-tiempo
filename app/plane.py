@@ -1,0 +1,186 @@
+"""Cliente de la API pública de Plane (v1) para nombres de proyectos, módulos, etiquetas y elementos.
+
+Usa una API key de un administrador que sea miembro de todos los proyectos.
+Todo se guarda en caché para respetar el límite de ~60 peticiones/minuto de Plane.
+"""
+import threading
+import time
+
+import httpx
+
+from . import config
+
+UUID_LEN = 36
+_CACHE_TTL = 600        # 10 min
+_MIN_INTERVAL = 1.1     # s entre peticiones (límite de Plane)
+
+
+class NotFound(Exception):
+    pass
+
+
+class PlaneAPI:
+    def __init__(self) -> None:
+        self.base = f"{config.PLANE_URL}/api/v1/workspaces/{config.PLANE_WORKSPACE}"
+        self._client = httpx.Client(timeout=20, headers={"X-API-Key": config.PLANE_API_KEY,
+                                                         "Accept": "application/json"})
+        self._last = 0.0
+        self._req_lock = threading.Lock()
+        self._lock = threading.Lock()
+        self._projects: tuple[float, dict] | None = None
+        self._indexes: dict[str, tuple[float, dict]] = {}
+
+    # ---------- HTTP ----------
+    def _get(self, path: str, params: dict | None = None):
+        if not config.PLANE_API_KEY:
+            raise RuntimeError("Falta PLANE_API_KEY")
+        for attempt in range(4):
+            with self._req_lock:
+                wait = self._last + _MIN_INTERVAL - time.time()
+                if wait > 0:
+                    time.sleep(wait)
+                self._last = time.time()
+                r = self._client.get(self.base + path, params=params)
+            if r.status_code == 404:
+                raise NotFound(path)
+            if r.status_code == 429 or r.status_code >= 500:
+                time.sleep(2 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            return r.json()
+        r.raise_for_status()
+
+    def _list(self, path: str, params: dict | None = None) -> list:
+        """Lista completa, siguiendo la paginación por cursor de Plane."""
+        params = dict(params or {})
+        params.setdefault("per_page", 100)
+        out: list = []
+        for _ in range(200):  # tope de seguridad
+            data = self._get(path, params)
+            if isinstance(data, list):
+                return out + data
+            out.extend(data.get("results", []))
+            if not data.get("next_page_results") or not data.get("next_cursor"):
+                break
+            params["cursor"] = data["next_cursor"]
+        return out
+
+    # ---------- caché ----------
+    def projects(self, force: bool = False) -> dict[str, dict]:
+        with self._lock:
+            if not force and self._projects and self._projects[0] > time.time():
+                return self._projects[1]
+        data = {str(p["id"]): {"id": str(p["id"]), "name": p.get("name", ""),
+                               "identifier": (p.get("identifier") or "").upper()}
+                for p in self._list("/projects/")}
+        with self._lock:
+            self._projects = (time.time() + _CACHE_TTL, data)
+        return data
+
+    def project_index(self, project_id: str, force: bool = False) -> dict:
+        """Elementos, etiquetas y módulos de un proyecto, con el módulo de cada elemento."""
+        with self._lock:
+            hit = self._indexes.get(project_id)
+            if not force and hit and hit[0] > time.time():
+                return hit[1]
+        issues = {}
+        for it in self._list(f"/projects/{project_id}/issues/"):
+            labels = it.get("labels") or it.get("label_ids") or []
+            labels = [l["id"] if isinstance(l, dict) else l for l in labels]
+            issues[str(it["id"])] = {"name": it.get("name", ""), "seq": it.get("sequence_id"),
+                                     "labels": [str(l) for l in labels]}
+        labels = {str(l["id"]): l.get("name", "") for l in self._list(f"/projects/{project_id}/labels/")}
+        modules: dict[str, str] = {}
+        issue_modules: dict[str, list[str]] = {}
+        for m in self._list(f"/projects/{project_id}/modules/"):
+            mid = str(m["id"])
+            modules[mid] = m.get("name", "")
+            for mi in self._list(f"/projects/{project_id}/modules/{mid}/module-issues/"):
+                iid = mi.get("issue") or mi.get("issue_id") or mi.get("id")
+                if isinstance(iid, dict):
+                    iid = iid.get("id")
+                if iid:
+                    issue_modules.setdefault(str(iid), []).append(mid)
+        idx = {"issues": issues, "labels": labels, "modules": modules, "issue_modules": issue_modules,
+               "loaded_at": time.time()}
+        with self._lock:
+            self._indexes[project_id] = (time.time() + _CACHE_TTL, idx)
+        return idx
+
+    def _key(self, project_id: str, seq) -> str | None:
+        p = self.projects().get(project_id)
+        if p and p["identifier"] and seq is not None:
+            return f"{p['identifier']}-{seq}"
+        return None
+
+    def _result(self, project_id: str, issue_id: str, info: dict) -> dict:
+        return {"project_id": project_id, "issue_id": issue_id, "name": info["name"],
+                "key": self._key(project_id, info["seq"])}
+
+    def _lookup(self, project_id: str, issue_id: str) -> dict | None:
+        idx = self.project_index(project_id)
+        info = idx["issues"].get(issue_id)
+        if info is None and time.time() - idx["loaded_at"] > 30:
+            # elemento recién creado: refresca una vez
+            info = self.project_index(project_id, force=True)["issues"].get(issue_id)
+        return self._result(project_id, issue_id, info) if info else None
+
+    def resolve(self, project_id: str | None = None, issue_id: str | None = None,
+                key: str | None = None) -> dict:
+        """Encuentra un elemento por (proyecto, id), por id solo, o por clave tipo VITT-42."""
+        if issue_id and project_id:
+            hit = self._lookup(project_id, issue_id)
+            if hit:
+                return hit
+            raise NotFound(issue_id)
+        if key:
+            ident, _, seq = key.upper().rpartition("-")
+            projects = self.projects()
+            pid = next((p["id"] for p in projects.values() if p["identifier"] == ident), None)
+            if pid is None:
+                pid = next((p["id"] for p in self.projects(force=True).values() if p["identifier"] == ident), None)
+            if pid is None or not seq.isdigit():
+                raise NotFound(key)
+            for force in (False, True):
+                idx = self.project_index(pid, force=force)
+                for iid, info in idx["issues"].items():
+                    if str(info["seq"]) == seq:
+                        return self._result(pid, iid, info)
+            raise NotFound(key)
+        if issue_id:
+            # sin proyecto (vistas de workspace): busca primero en lo que ya está en caché
+            with self._lock:
+                cached = list(self._indexes.keys())
+            for pid in cached:
+                info = self.project_index(pid)["issues"].get(issue_id)
+                if info:
+                    return self._result(pid, issue_id, info)
+            for pid in self.projects():
+                if pid in cached:
+                    continue
+                info = self.project_index(pid)["issues"].get(issue_id)
+                if info:
+                    return self._result(pid, issue_id, info)
+            raise NotFound(issue_id)
+        raise NotFound("sin datos")
+
+
+api = PlaneAPI()
+
+
+def _warm_loop() -> None:
+    """Precarga proyectos y elementos cada ~9 min para que el widget responda al instante."""
+    import logging
+    log = logging.getLogger("tiempo.plane")
+    while True:
+        try:
+            for pid in api.projects(force=True):
+                api.project_index(pid, force=True)
+        except Exception:
+            log.exception("No se pudo precargar datos de Plane")
+        time.sleep(540)
+
+
+def start_warmer() -> None:
+    if config.PLANE_API_KEY:
+        threading.Thread(target=_warm_loop, name="tiempo-warmer", daemon=True).start()

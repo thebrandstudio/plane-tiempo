@@ -1,0 +1,131 @@
+"""Pruebas con Plane simulado (sin red)."""
+import os
+import tempfile
+from datetime import datetime, timedelta
+
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "t.db")
+os.environ["SCHEDULER_ENABLED"] = "false"
+os.environ["ADMIN_EMAILS"] = "allan@bstt.mx"
+os.environ["TEAM_EMAILS"] = "allan@bstt.mx,diego@bstt.mx"
+os.environ["PLANE_URL"] = "https://panel.thebrandstudio.mx"
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import auth, config, db, notify, reports  # noqa: E402
+from app.main import app  # noqa: E402
+from app.plane import api  # noqa: E402
+
+P1 = "11111111-1111-1111-1111-111111111111"
+I1 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+I2 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+ORIGIN = {"Origin": "https://panel.thebrandstudio.mx"}
+
+USERS = {
+    "allan": {"id": "u-allan", "email": "allan@bstt.mx", "name": "Allan"},
+    "diego": {"id": "u-diego", "email": "diego@bstt.mx", "name": "Diego"},
+}
+
+
+@pytest.fixture(autouse=True)
+def fake_plane(monkeypatch):
+    monkeypatch.setattr(auth, "fetch_me", lambda cookie: USERS.get(cookie.split("=", 1)[-1]))
+    auth._CACHE.clear()
+    monkeypatch.setattr(api, "projects", lambda force=False: {P1: {"id": P1, "name": "Vittali", "identifier": "VITT"}})
+    idx = {"issues": {I1: {"name": "Diseño home", "seq": 42, "labels": ["l1"]},
+                      I2: {"name": "Maquetar footer", "seq": 43, "labels": []}},
+           "labels": {"l1": "Insumo"}, "modules": {"m1": "Diseño", "m2": "Desarrollo"},
+           "issue_modules": {I1: ["m1"], I2: ["m2"]}, "loaded_at": 1e12}
+    monkeypatch.setattr(api, "project_index", lambda pid, force=False: idx)
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda to, subject, body: sent.append((to, subject, body)) or True)
+    yield sent
+
+
+def client(who):
+    c = TestClient(app)
+    c.cookies.set("session-id", who)
+    return c
+
+
+def test_flujo_timer_y_reporte():
+    with client("allan") as c:
+        assert c.get("/tiempo/api/me").status_code == 200
+        # Sin Origin se rechaza (CSRF)
+        assert c.post("/tiempo/api/start", json={"project_id": P1, "issue_id": I1}).status_code == 403
+        r = c.post("/tiempo/api/start", json={"project_id": P1, "issue_id": I1}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        assert r.json()["running"]["issue_key"] == "VITT-42"
+        # Iniciar otro detiene el primero
+        r = c.post("/tiempo/api/start", json={"key": "VITT-43"}, headers=ORIGIN)
+        assert r.json()["running"]["issue_id"] == I2
+        assert c.post("/tiempo/api/stop", headers=ORIGIN).json()["stopped"]["seconds"] >= 0
+        assert c.get("/tiempo/api/me").json()["running"] is None
+        # Manual 90 min en VITT-42
+        r = c.post("/tiempo/api/entries", json={"project_id": P1, "issue_id": I1, "minutes": 90, "note": "boceto"},
+                   headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        eid = r.json()["entry"]["id"]
+        # Corrige a 120
+        assert c.patch(f"/tiempo/api/entries/{eid}", json={"minutes": 120}, headers=ORIGIN).json()["entry"]["seconds"] == 7200
+        lst = c.get("/tiempo/api/entries").json()
+        assert len(lst["entries"]) == 3
+        # Reporte por proyecto y módulo
+        rep = c.get("/tiempo/api/report?group=project,module").json()
+        keys = {tuple(r["keys"]): r["seconds"] for r in rep["rows"]}
+        assert keys[("Vittali", "Diseño")] >= 7200
+        assert c.get("/tiempo/api/report.csv").text.startswith("﻿fecha")
+
+
+def test_permisos():
+    with client("diego") as c:
+        assert c.get("/tiempo/api/report").status_code == 403
+        r = c.post("/tiempo/api/entries", json={"project_id": P1, "issue_id": I1, "minutes": 30}, headers=ORIGIN)
+        eid = r.json()["entry"]["id"]
+    with client("allan") as c:
+        # Allan no puede borrar registros de Diego
+        assert c.delete(f"/tiempo/api/entries/{eid}", headers=ORIGIN).status_code == 404
+    with client("nadie") as c:
+        assert c.get("/tiempo/api/me").status_code == 401
+    with client("diego") as c:
+        assert c.post("/tiempo/api/entries", json={"key": "VITT-999", "minutes": 5}, headers=ORIGIN).status_code == 404
+        assert c.post("/tiempo/api/entries", json={"key": "VITT-42", "minutes": 5,
+                                                   "date": "2999-01-01"}, headers=ORIGIN).status_code == 400
+
+
+def test_timer_olvidado(fake_plane):
+    with client("diego") as c:
+        c.post("/tiempo/api/start", json={"project_id": P1, "issue_id": I1}, headers=ORIGIN)
+    run = db.running("u-diego")
+    old = (db.now_utc() - timedelta(hours=5)).isoformat()
+    with db.conn() as cx:
+        cx.execute("UPDATE entries SET started_at=? WHERE id=?", (old, run["id"]))
+    notify.check_forgotten(db.now_utc())
+    notify.check_forgotten(db.now_utc())  # no repite
+    olvidos = [s for s in fake_plane if "olvidado" in s[1]]
+    assert len(olvidos) == 1 and olvidos[0][0] == ["diego@bstt.mx"]
+    db.stop("u-diego")
+
+
+def test_dia_sin_registro_y_semanal(fake_plane):
+    # Un martes a las 19:00 local
+    now = datetime(2026, 12, 8, 19, 0, tzinfo=config.TZ)
+    db.meta_set("day_notice", "")
+    notify.check_day_without_log(now)
+    dests = sorted(s[0][0] for s in fake_plane if "no registraste" in s[1])
+    # Allan y Diego registraron "hoy" en las pruebas anteriores solo si hoy es 2026-12-08; la regla no debe duplicar
+    notify.check_day_without_log(now)
+    assert len([s for s in fake_plane if "no registraste" in s[1]]) == len(dests)
+    # Resumen semanal: lunes 08:05
+    monday = datetime(2026, 12, 14, 8, 5, tzinfo=config.TZ)
+    notify.check_weekly(monday)
+    notify.check_weekly(monday)
+    semanales = [s for s in fake_plane if s[1].startswith("📊")]
+    assert len(semanales) == 1 and semanales[0][0] == ["allan@bstt.mx"]
+    assert "Por proyecto" in semanales[0][2] or "No hubo horas" in semanales[0][2]
+
+
+def test_aggregate_multi():
+    rows = [{"project": "A", "module": ["M1", "M2"], "label": [], "user": "x", "issue": "i", "seconds": 3600}]
+    res = reports.aggregate(rows, ["module"])
+    assert res["total_seconds"] == 3600 and len(res["rows"]) == 2 and res["overlap_note"]
