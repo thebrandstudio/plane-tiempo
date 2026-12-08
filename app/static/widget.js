@@ -216,6 +216,7 @@
     mount();
     loadMe();
     setInterval(function () {
+      if (!host.isConnected && document.body) document.body.appendChild(host);  // React pudo re-dibujar el body
       if (location.href !== lastHref) { lastHref = location.href; state.manual = false; updateContext(); render(); }
       tick();
     }, 500);
