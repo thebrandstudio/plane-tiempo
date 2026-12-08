@@ -11,7 +11,7 @@
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var KEY = /^[A-Z0-9]+-\d+$/i;
 
-  var state = { me: null, ctx: null, ctxSig: null, ctxError: "", open: false, manual: false, busy: false, error: "" };
+  var state = { me: null, ctx: null, manualCtx: null, ctxSig: null, ctxError: "", open: false, manual: false, busy: false, error: "" };
   var resolved = {};   // firma de URL \u2192 elemento resuelto (o null)
   var host, root, lastHref = "";
 
@@ -103,7 +103,7 @@
     var sig = raw ? JSON.stringify(raw) : null;
     if (sig === state.ctxSig) return;
     state.ctxSig = sig;
-    state.manual = false;
+    // el formulario manual no se cierra si cambia la tarea abierta: trabaja sobre la que lo abri\u00f3
     state.ctxError = "";
     if (!raw) { state.ctx = null; render(); return; }
     if (sig in resolved) { state.ctx = resolved[sig]; render(); return; }
@@ -147,8 +147,8 @@
     var note = form.querySelector("[name=note]").value;
     var date = form.querySelector("[name=date]").value;
     act(api("/entries", { method: "POST", body: {
-      project_id: state.ctx.project_id, issue_id: state.ctx.issue_id, minutes: total, note: note, date: date || null,
-    } })).then(function () { if (!state.error) { state.manual = false; render(); } });
+      project_id: state.manualCtx.project_id, issue_id: state.manualCtx.issue_id, minutes: total, note: note, date: date || null,
+    } })).then(function () { if (!state.error) { state.manual = false; state.manualCtx = null; render(); } });
   }
 
   // ---------- interfaz ----------
@@ -182,10 +182,11 @@
     if (!me || SKIP.test(location.pathname)) { root.innerHTML = ""; return; }
     var run = me.running, ctx = state.ctx, html = "";
 
-    if (state.manual && ctx) {
+    var mctx = state.manualCtx;
+    if (state.manual && mctx) {
       var today = new Date(); var iso = today.getFullYear() + "-" + ("0" + (today.getMonth() + 1)).slice(-2) + "-" + ("0" + today.getDate()).slice(-2);
-      html += '<form class="card" data-f="manual"><h4>+ Registro manual \u00b7 ' + esc(ctx.key || "") + '</h4>' +
-        '<div class="muted" style="margin-bottom:8px">' + esc(ctx.name) + '</div>' +
+      html += '<form class="card" data-f="manual"><h4>+ Registro manual \u00b7 ' + esc(mctx.key || "") + '</h4>' +
+        '<div class="muted" style="margin-bottom:8px">' + esc(mctx.name) + '</div>' +
         '<div class="row"><input name="hrs" inputmode="decimal" placeholder="Horas"><input name="min" inputmode="decimal" placeholder="Minutos"></div>' +
         '<div class="row"><input name="date" type="date" max="' + iso + '" value="' + iso + '"></div>' +
         '<div class="row"><input name="note" maxlength="200" placeholder="Nota (opcional)"></div>' +
@@ -213,7 +214,19 @@
     }
     html += '<a href="' + BASE + '/" title="Mis registros">\u23f1</a></div>';
     if (state.error) html += '<div class="err">' + esc(state.error) + '</div>';
+    // el re-dibujo peri\u00f3dico no debe borrar lo que se est\u00e1 escribiendo en el formulario
+    var prev = {}, focused = null, oldForm = root.querySelector("form[data-f=manual]");
+    if (oldForm) {
+      ["hrs", "min", "date", "note"].forEach(function (n) { var i = oldForm.querySelector("[name=" + n + "]"); if (i) prev[n] = i.value; });
+      var act = root.getRootNode().activeElement;
+      if (act && act.name) focused = act.name;
+    }
     root.innerHTML = '<div class="w">' + html + '</div>';
+    var newForm = root.querySelector("form[data-f=manual]");
+    if (newForm && oldForm) {
+      Object.keys(prev).forEach(function (n) { var i = newForm.querySelector("[name=" + n + "]"); if (i) i.value = prev[n]; });
+      if (focused) { var f = newForm.querySelector("[name=" + focused + "]"); if (f) f.focus(); }
+    }
   }
 
   // ---------- bot\u00f3n dentro de la ventana de la tarea ----------
@@ -242,12 +255,13 @@
       var st = document.createElement("style"); st.textContent = INLINE_CSS;
       inlineRoot = document.createElement("span");
       sr.appendChild(st); sr.appendChild(inlineRoot);
+      shield(inlineHost);
       inlineRoot.addEventListener("click", function (ev) {
         var b = ev.target.closest("[data-a]"); if (!b) return;
         ev.stopPropagation();
         var a = b.getAttribute("data-a");
         if (a === "start") startTimer(); else if (a === "stop") stopTimer();
-        else if (a === "manual") { state.manual = true; state.error = ""; render(); }
+        else if (a === "manual" && state.ctx) { state.manual = true; state.manualCtx = state.ctx; state.error = ""; render(); }
       });
       inlineRoot.addEventListener("keydown", function (ev) { ev.stopPropagation(); });
     }
@@ -280,6 +294,12 @@
     if (il) il.textContent = t;
   }
 
+  var SHIELD = ["mousedown", "mouseup", "pointerdown", "pointerup", "click", "focusin", "focusout",
+                "keydown", "keyup", "keypress", "touchstart"];
+  function shield(el) {
+    SHIELD.forEach(function (t) { el.addEventListener(t, function (ev) { ev.stopPropagation(); }); });
+  }
+
   function mount() {
     host = document.createElement("div");
     host.id = "tbs-tiempo";
@@ -291,6 +311,7 @@
     root.appendChild(container);
     root = container;
     document.body.appendChild(host);
+    shield(host);
 
     root.addEventListener("click", function (ev) {
       var b = ev.target.closest("[data-a]");
@@ -298,8 +319,8 @@
       var a = b.getAttribute("data-a");
       if (a === "start") startTimer();
       else if (a === "stop") stopTimer();
-      else if (a === "manual") { state.manual = true; state.error = ""; render(); }
-      else if (a === "cancel") { state.manual = false; state.error = ""; render(); }
+      else if (a === "manual" && state.ctx) { state.manual = true; state.manualCtx = state.ctx; state.error = ""; render(); }
+      else if (a === "cancel") { state.manual = false; state.manualCtx = null; state.error = ""; render(); }
     });
     root.addEventListener("submit", function (ev) {
       ev.preventDefault();
