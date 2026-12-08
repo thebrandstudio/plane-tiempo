@@ -235,3 +235,31 @@ def test_webhook_proyecto_nuevo(monkeypatch, fake_plane):
            headers={"X-Plane-Signature": hmac.new(b"s3cr3t", body2, hashlib.sha256).hexdigest()})
     time.sleep(0.3)
     assert not [s for s in fake_plane if "Otro Cliente" in s[1]]
+
+
+def test_precarga_sigue_con_proyecto_sin_acceso(monkeypatch):
+    from app import plane as pl
+    from app.plane import NotFound
+    vistos = []
+    monkeypatch.setattr(api, "projects", lambda force=False: {"a": {"name": "A"}, "b": {"name": "B"}, "c": {"name": "C"}})
+
+    def idx(pid, force=False):
+        vistos.append(pid)
+        if pid == "b":
+            raise NotFound(pid)
+        return {}
+
+    monkeypatch.setattr(api, "project_index", idx)
+    monkeypatch.setattr(pl.time, "sleep", lambda s: (_ for _ in ()).throw(SystemExit))
+    try:
+        pl._warm_loop()
+    except SystemExit:
+        pass
+    assert vistos == ["a", "b", "c"]
+
+
+def test_has_access(monkeypatch):
+    from app.plane import NotFound, PlaneAPI
+    p = PlaneAPI()
+    monkeypatch.setattr(p, "_get", lambda path, params=None: (_ for _ in ()).throw(NotFound(path)) if "sin" in path else {})
+    assert p.has_access("con") is True and p.has_access("sin") is False

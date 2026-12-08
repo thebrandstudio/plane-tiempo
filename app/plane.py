@@ -107,6 +107,18 @@ class PlaneAPI:
             self._indexes[project_id] = (time.time() + _CACHE_TTL, idx)
         return idx
 
+    def has_access(self, project_id: str) -> bool:
+        """True si la cuenta de la key puede leer las tareas del proyecto.
+
+        Ojo: un admin del workspace ve TODOS los proyectos en /projects/, aunque no sea miembro;
+        estar en esa lista no significa poder leer sus tareas.
+        """
+        try:
+            self._get(f"/projects/{project_id}/issues/", {"per_page": 1})
+            return True
+        except NotFound:
+            return False
+
     def _key(self, project_id: str, seq) -> str | None:
         p = self.projects().get(project_id)
         if p and p["identifier"] and seq is not None:
@@ -232,11 +244,19 @@ def _warm_loop() -> None:
     import logging
     log = logging.getLogger("tiempo.plane")
     while True:
+        sin_acceso = []
         try:
-            for pid in api.projects(force=True):
-                api.project_index(pid, force=True)
+            for pid, p in api.projects(force=True).items():
+                try:
+                    api.project_index(pid, force=True)
+                except NotFound:
+                    sin_acceso.append(p.get("name") or pid)
+                except Exception:
+                    log.exception("No se pudo precargar el proyecto %s", p.get("name") or pid)
         except Exception:
-            log.exception("No se pudo precargar datos de Plane")
+            log.exception("No se pudo obtener la lista de proyectos de Plane")
+        if sin_acceso:
+            log.info("La cuenta de la API key no es miembro de: %s", ", ".join(sorted(sin_acceso)))
         time.sleep(540)
 
 

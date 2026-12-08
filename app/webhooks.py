@@ -43,12 +43,11 @@ def bot_user_id() -> str | None:
 
 def try_add_member(project_id: str) -> bool:
     """Intenta agregar a la cuenta de la API key como miembro del proyecto. True si quedó con acceso."""
-    try:  # ¿ya tiene acceso? (p. ej. el proyecto lo creó esa misma cuenta)
-        api.projects(force=True)
-        if project_id in api.projects():
+    try:  # ¿ya puede leer sus tareas? (estar en la lista de proyectos no basta)
+        if api.has_access(project_id):
             return True
     except Exception:
-        pass
+        log.exception("No se pudo comprobar el acceso al proyecto %s", project_id)
     uid = bot_user_id()
     if not uid:
         return False
@@ -60,9 +59,9 @@ def try_add_member(project_id: str) -> bool:
         except httpx.HTTPError:
             log.exception("Error al agregar miembro")
             return False
-        log.info("Agregar miembro al proyecto %s → HTTP %s", project_id, r.status_code)
+        log.info("Agregar miembro al proyecto %s → HTTP %s %s", project_id, r.status_code, r.text[:200])
         if r.status_code in (200, 201):
-            return True
+            return api.has_access(project_id)
         if r.status_code in (401, 403, 404, 405):
             return False  # sin permiso o la API no lo permite: no tiene caso reintentar
     return False
