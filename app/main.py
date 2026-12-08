@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from pydantic import BaseModel, Field
 
 from . import auth, config, db, notify, reports
-from .plane import NotFound, api, start_warmer
+from .plane import NotFound, api, resolve_with_session, start_warmer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("tiempo")
@@ -40,6 +40,8 @@ def write_dep(request: Request) -> dict:
 def _entry_out(e: dict) -> dict:
     out = dict(e)
     out.pop("forgotten_notified", None)
+    for k in ("modules", "labels"):
+        out.pop(k, None)
     if not e["ended_at"]:
         out["elapsed"] = max(0, int((db.now_utc() - db.parse(e["started_at"])).total_seconds()))
     return out
@@ -50,14 +52,26 @@ def _today_range() -> tuple[datetime, datetime]:
     return reports.local_range(today, today)
 
 
-def _resolve(project_id: str | None, issue_id: str | None, key: str | None) -> dict:
+def _resolve(request: Request, project_id: str | None, issue_id: str | None, key: str | None) -> dict:
+    """Primero con la API key (API pública, estable); si esa cuenta no ve el proyecto, con la sesión del usuario."""
+    api_error = None
     try:
         return api.resolve(project_id=project_id, issue_id=issue_id, key=key)
     except NotFound:
+        pass
+    except Exception as exc:  # API key ausente, vencida o Plane caído
+        api_error = exc
+        log.warning("API key no pudo resolver el elemento: %s", exc)
+    try:
+        item = resolve_with_session(request.headers.get("cookie", ""), project_id, issue_id, key)
+    except NotFound:
         raise HTTPException(404, "No se encontró el elemento en Plane")
     except Exception:
-        log.exception("Error consultando Plane")
+        log.exception("Error consultando Plane con la sesión del usuario")
         raise HTTPException(502, "No se pudo consultar Plane")
+    if api_error is None:
+        notify.project_without_key_member(item)
+    return item
 
 
 def _parse_date(s: str | None, default: date) -> date:
@@ -110,8 +124,8 @@ class ResolveIn(BaseModel):
 
 
 @app.post(P + "/api/resolve")
-def resolve(body: ResolveIn, user: dict = Depends(write_dep)) -> dict:
-    return _resolve(body.project_id, body.issue_id, body.key)
+def resolve(body: ResolveIn, request: Request, user: dict = Depends(write_dep)) -> dict:
+    return _resolve(request, body.project_id, body.issue_id, body.key)
 
 
 class StartIn(BaseModel):
@@ -121,9 +135,9 @@ class StartIn(BaseModel):
 
 
 @app.post(P + "/api/start")
-def start(body: StartIn, user: dict = Depends(write_dep)) -> dict:
-    item = _resolve(body.project_id, body.issue_id, body.key)
-    e = db.start(user["id"], config.PLANE_WORKSPACE, item["project_id"], item["issue_id"], item["key"], item["name"])
+def start(body: StartIn, request: Request, user: dict = Depends(write_dep)) -> dict:
+    item = _resolve(request, body.project_id, body.issue_id, body.key)
+    e = db.start(user["id"], config.PLANE_WORKSPACE, item)
     return {"running": _entry_out(e)}
 
 
@@ -143,8 +157,8 @@ class ManualIn(BaseModel):
 
 
 @app.post(P + "/api/entries")
-def add_entry(body: ManualIn, user: dict = Depends(write_dep)) -> dict:
-    item = _resolve(body.project_id, body.issue_id, body.key)
+def add_entry(body: ManualIn, request: Request, user: dict = Depends(write_dep)) -> dict:
+    item = _resolve(request, body.project_id, body.issue_id, body.key)
     today = datetime.now(config.TZ).date()
     d = _parse_date(body.date, today)
     if d > today:
@@ -156,8 +170,7 @@ def add_entry(body: ManualIn, user: dict = Depends(write_dep)) -> dict:
             started = datetime.combine(today, time.min, tzinfo=config.TZ)
     else:
         started = datetime.combine(d, time(9, 0), tzinfo=config.TZ)
-    e = db.add_manual(user["id"], config.PLANE_WORKSPACE, item["project_id"], item["issue_id"], item["key"],
-                      item["name"], started, secs, (body.note or "").strip() or None)
+    e = db.add_manual(user["id"], config.PLANE_WORKSPACE, item, started, secs, (body.note or "").strip() or None)
     return {"entry": _entry_out(e)}
 
 

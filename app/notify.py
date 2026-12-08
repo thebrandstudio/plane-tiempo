@@ -112,6 +112,22 @@ def check_auto_stop(now: datetime) -> None:
              _wrap("Timer detenido automáticamente", inner))
 
 
+def project_without_key_member(item: dict) -> None:
+    """Avisa una vez por proyecto que la cuenta de la API key no es miembro (en segundo plano)."""
+    pid = item["project_id"]
+    if db.meta_get(f"proj_sin_key:{pid}"):
+        return
+    db.meta_set(f"proj_sin_key:{pid}", db.iso(db.now_utc()))
+    name = html.escape(item.get("project_name") or pid)
+    inner = (f"<p>Se registró tiempo en el proyecto <b>{name}</b>, pero la cuenta dueña de la API key "
+             f"no es miembro de ese proyecto.</p>"
+             f"<p>El registro funciona igual (se identificó con la sesión de la persona) y el reporte usa los "
+             f"nombres guardados al registrar. Para que los módulos y etiquetas se mantengan al día, agrega esa "
+             f"cuenta como miembro del proyecto en Plane → Settings → Members.</p>")
+    threading.Thread(target=send, args=(config.ADMIN_EMAILS, f"Plane: agrégate al proyecto {item.get('project_name') or ''}",
+                                        _wrap("Proyecto sin acceso de la API key", inner)), daemon=True).start()
+
+
 def is_workday(d: date) -> bool:
     return d.weekday() < 5 and d.isoformat() not in config.HOLIDAYS
 

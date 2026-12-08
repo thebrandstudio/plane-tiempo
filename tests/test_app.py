@@ -163,3 +163,44 @@ def test_paro_automatico(fake_plane):
     notify.check_auto_stop(datetime.combine(hoy, dtime(21, 0), tzinfo=config.TZ))
     assert db.running("u-diego") is not None
     db.stop("u-diego")
+
+
+def test_respaldo_con_sesion(monkeypatch, fake_plane):
+    """Proyecto donde la cuenta de la API key no es miembro: se resuelve con la sesión y el reporte usa la copia."""
+    from app import main as m
+    from app.plane import NotFound
+    P2, I3 = "22222222-2222-2222-2222-222222222222", "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    real_resolve = api.resolve
+
+    def resolve(project_id=None, issue_id=None, key=None):
+        if project_id == P2 or (key or "").startswith("DIS-"):
+            raise NotFound("sin acceso")
+        return real_resolve(project_id=project_id, issue_id=issue_id, key=key)
+
+    monkeypatch.setattr(api, "resolve", resolve)
+    calls = []
+
+    def by_session(cookie, project_id, issue_id, key):
+        calls.append(cookie)
+        return {"project_id": P2, "issue_id": I3, "name": "Logotipo", "key": "DIS-7", "project_name": "Diseño Marca",
+                "modules": ["Branding"], "labels": ["Decisión"], "via": "session"}
+
+    monkeypatch.setattr(m, "resolve_with_session", by_session)
+    real_index = api.project_index
+    monkeypatch.setattr(api, "project_index",
+                        lambda pid, force=False: (_ for _ in ()).throw(NotFound(pid)) if pid == P2 else real_index(pid))
+    with client("diego") as c:
+        r = c.post("/tiempo/api/entries", json={"project_id": P2, "issue_id": I3, "minutes": 60}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        assert r.json()["entry"]["issue_key"] == "DIS-7"
+        r = c.post("/tiempo/api/entries", json={"key": "DIS-7", "minutes": 30}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+    assert calls and "session-id=diego" in calls[0]
+    with client("allan") as c:
+        rep = c.get("/tiempo/api/report?group=project,module").json()
+    keys = {tuple(r["keys"]): r["seconds"] for r in rep["rows"]}
+    assert keys.get(("Diseño Marca", "Branding")) == 5400
+    import time
+    time.sleep(0.2)
+    avisos = [s for s in fake_plane if "agrégate" in s[1]]
+    assert len(avisos) == 1 and avisos[0][0] == ["allan@bstt.mx"]

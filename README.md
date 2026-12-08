@@ -51,8 +51,10 @@ En el proyecto **plane** → **+ Service** → **App**, nombre exacto: **`tiempo
 - **Domains**: ninguno. El servicio solo se usa a través del gateway.
 - **Deploy**.
 
-La API key de Plane debe ser de un administrador que sea miembro de **todos** los proyectos; si no, sus
-elementos no se podrán resolver ni aparecerán con nombre en el reporte.
+La API key de Plane debe ser de un administrador, idealmente miembro de **todos** los proyectos. Si esa cuenta no
+está en un proyecto, el registro sigue funcionando: el elemento se identifica con la sesión de quien usa el widget
+(API interna de Plane) y cada registro guarda el nombre del proyecto, sus módulos y etiquetas, que el reporte usa
+como respaldo. La primera vez que pase en un proyecto, llega un correo a `ADMIN_EMAILS` para agregarse.
 
 ### 3. Agregar el gateway al compose de Plane
 

@@ -41,7 +41,7 @@ class PlaneAPI:
                     time.sleep(wait)
                 self._last = time.time()
                 r = self._client.get(self.base + path, params=params)
-            if r.status_code == 404:
+            if r.status_code in (403, 404):  # 403: la cuenta de la key no es miembro del proyecto
                 raise NotFound(path)
             if r.status_code == 429 or r.status_code >= 500:
                 time.sleep(2 * (attempt + 1))
@@ -114,8 +114,13 @@ class PlaneAPI:
         return None
 
     def _result(self, project_id: str, issue_id: str, info: dict) -> dict:
+        idx = self.project_index(project_id)
         return {"project_id": project_id, "issue_id": issue_id, "name": info["name"],
-                "key": self._key(project_id, info["seq"])}
+                "key": self._key(project_id, info["seq"]),
+                "project_name": self.projects().get(project_id, {}).get("name", ""),
+                "modules": [idx["modules"].get(m, "") for m in idx["issue_modules"].get(issue_id, [])],
+                "labels": [idx["labels"].get(l, "") for l in info["labels"]],
+                "via": "api_key"}
 
     def _lookup(self, project_id: str, issue_id: str) -> dict | None:
         idx = self.project_index(project_id)
@@ -166,6 +171,60 @@ class PlaneAPI:
 
 
 api = PlaneAPI()
+
+
+def _items(data) -> list:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("results") or []
+    return []
+
+
+def resolve_with_session(cookie: str, project_id: str | None, issue_id: str | None, key: str | None) -> dict:
+    """Plan B: identifica el elemento con la sesión de quien usa el widget (API interna de Plane).
+
+    Sirve cuando la cuenta de la API key no es miembro del proyecto. La API interna puede cambiar
+    entre versiones de Plane; por eso solo se usa como respaldo.
+    """
+    base = f"{config.PLANE_URL}/api/workspaces/{config.PLANE_WORKSPACE}"
+    with httpx.Client(timeout=10, headers={"Cookie": cookie, "Accept": "application/json"}) as c:
+        def get(path):
+            r = c.get(base + path)
+            return r.json() if r.status_code == 200 else None
+
+        d = None
+        if not issue_id and key:
+            for path in (f"/work-items/{key}/", f"/issues/{key}/"):
+                d = get(path)
+                if d and d.get("id"):
+                    issue_id = str(d["id"])
+                    project_id = str(d.get("project_id") or d.get("project") or "") or None
+                    break
+                d = None
+        if not issue_id or not project_id:
+            raise NotFound(key or issue_id or "sin datos")
+        if d is None:
+            for path in (f"/projects/{project_id}/issues/{issue_id}/", f"/projects/{project_id}/work-items/{issue_id}/"):
+                d = get(path)
+                if d and d.get("id"):
+                    break
+                d = None
+        if not d:
+            raise NotFound(issue_id)
+        project = get(f"/projects/{project_id}/") or {}
+        mod_ids = [str(m) for m in (d.get("module_ids") or [])]
+        lab_ids = [str(l["id"] if isinstance(l, dict) else l) for l in (d.get("label_ids") or d.get("labels") or [])]
+        modules = {str(m["id"]): m.get("name", "") for m in _items(get(f"/projects/{project_id}/modules/"))} if mod_ids else {}
+        labels = {str(l["id"]): l.get("name", "") for l in _items(get(f"/projects/{project_id}/issue-labels/"))} if lab_ids else {}
+    ident = (project.get("identifier") or "").upper()
+    seq = d.get("sequence_id")
+    return {"project_id": str(project_id), "issue_id": str(issue_id), "name": d.get("name", ""),
+            "key": f"{ident}-{seq}" if ident and seq is not None else key,
+            "project_name": project.get("name", ""),
+            "modules": [modules.get(m, "") for m in mod_ids if modules.get(m)],
+            "labels": [labels.get(l, "") for l in lab_ids if labels.get(l)],
+            "via": "session"}
 
 
 def _warm_loop() -> None:

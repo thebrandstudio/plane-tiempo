@@ -1,5 +1,6 @@
 """Agregación de horas para el reporte, el CSV y el resumen semanal."""
 import csv
+import json
 import io
 from datetime import date, datetime, time, timedelta
 
@@ -42,12 +43,14 @@ def enrich(entries: list[dict]) -> list[dict]:
                 indexes[pid] = None
         idx = indexes[pid]
         modules, labels = [], []
-        if idx:
+        info = idx["issues"].get(e["issue_id"]) if idx else None
+        if info:
             modules = [idx["modules"].get(m, "") for m in idx["issue_modules"].get(e["issue_id"], [])]
-            info = idx["issues"].get(e["issue_id"])
-            if info:
-                labels = [idx["labels"].get(l, "") for l in info["labels"]]
-        p = projects.get(pid, {})
+            labels = [idx["labels"].get(l, "") for l in info["labels"]]
+        else:  # la API key no ve el proyecto o el elemento: usa los nombres guardados al registrar
+            modules = json.loads(e.get("modules") or "[]")
+            labels = json.loads(e.get("labels") or "[]")
+        p = projects.get(pid) or {"name": e.get("project_name") or ""}
         u = users.get(e["user_id"], {})
         started = db.parse(e["started_at"]).astimezone(config.TZ)
         rows.append({

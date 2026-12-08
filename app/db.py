@@ -1,4 +1,5 @@
 """Almacenamiento en SQLite. Un archivo en el volumen /data."""
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -21,6 +22,9 @@ CREATE TABLE IF NOT EXISTS entries (
     issue_id TEXT NOT NULL,
     issue_key TEXT,                 -- p. ej. VITT-42 (copia al registrar)
     issue_name TEXT,
+    project_name TEXT,              -- copia de nombres al registrar (respaldo para el reporte)
+    modules TEXT,                   -- JSON: nombres de módulos
+    labels TEXT,                    -- JSON: nombres de etiquetas
     started_at TEXT NOT NULL,       -- UTC ISO-8601
     ended_at TEXT,                  -- NULL = timer corriendo
     seconds INTEGER,
@@ -64,6 +68,10 @@ def init() -> None:
     with conn() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(entries)")}
+        for col in ("project_name", "modules", "labels"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE entries ADD COLUMN {col} TEXT")
 
 
 # ---------- usuarios ----------
@@ -109,17 +117,25 @@ def running_all() -> list[dict]:
         return [dict(r) for r in c.execute("SELECT * FROM entries WHERE ended_at IS NULL")]
 
 
-def start(user_id: str, workspace: str, project_id: str, issue_id: str,
-          issue_key: str | None, issue_name: str | None) -> dict:
+def _snap(item: dict) -> tuple:
+    return (item["project_id"], item["issue_id"], item.get("key"), item.get("name"), item.get("project_name"),
+            json.dumps(item.get("modules") or [], ensure_ascii=False),
+            json.dumps(item.get("labels") or [], ensure_ascii=False))
+
+
+_SNAP_COLS = "project_id, issue_id, issue_key, issue_name, project_name, modules, labels"
+
+
+def start(user_id: str, workspace: str, item: dict) -> dict:
     """Inicia un timer. Si había otro corriendo, lo cierra primero (un timer por persona)."""
     now = now_utc()
     with conn() as c:
         for r in c.execute("SELECT * FROM entries WHERE user_id=? AND ended_at IS NULL", (user_id,)).fetchall():
             _close(c, r, now)
         cur = c.execute(
-            """INSERT INTO entries(user_id, workspace, project_id, issue_id, issue_key, issue_name,
-                   started_at, source, created_at) VALUES(?,?,?,?,?,?,?,?,?)""",
-            (user_id, workspace, project_id, issue_id, issue_key, issue_name, iso(now), "timer", iso(now)),
+            f"""INSERT INTO entries(user_id, workspace, {_SNAP_COLS}, started_at, source, created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (user_id, workspace, *_snap(item), iso(now), "timer", iso(now)),
         )
         return dict(c.execute("SELECT * FROM entries WHERE id=?", (cur.lastrowid,)).fetchone())
 
@@ -135,17 +151,15 @@ def stop(user_id: str) -> dict | None:
         return dict(c.execute("SELECT * FROM entries WHERE id=?", (rows[-1]["id"],)).fetchone())
 
 
-def add_manual(user_id: str, workspace: str, project_id: str, issue_id: str, issue_key: str | None,
-               issue_name: str | None, started_at: datetime, seconds: int, note: str | None) -> dict:
+def add_manual(user_id: str, workspace: str, item: dict, started_at: datetime, seconds: int,
+               note: str | None) -> dict:
     from datetime import timedelta
     end = started_at + timedelta(seconds=seconds)
     with conn() as c:
         cur = c.execute(
-            """INSERT INTO entries(user_id, workspace, project_id, issue_id, issue_key, issue_name,
-                   started_at, ended_at, seconds, note, source, created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (user_id, workspace, project_id, issue_id, issue_key, issue_name, iso(started_at), iso(end),
-             seconds, note, "manual", iso(now_utc())),
+            f"""INSERT INTO entries(user_id, workspace, {_SNAP_COLS}, started_at, ended_at, seconds, note,
+                   source, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (user_id, workspace, *_snap(item), iso(started_at), iso(end), seconds, note, "manual", iso(now_utc())),
         )
         return dict(c.execute("SELECT * FROM entries WHERE id=?", (cur.lastrowid,)).fetchone())
 
