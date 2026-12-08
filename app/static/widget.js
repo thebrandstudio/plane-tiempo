@@ -11,7 +11,7 @@
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var KEY = /^[A-Z0-9]+-\d+$/i;
 
-  var state = { me: null, ctx: null, ctxSig: null, open: false, manual: false, busy: false, error: "" };
+  var state = { me: null, ctx: null, ctxSig: null, ctxError: "", open: false, manual: false, busy: false, error: "" };
   var resolved = {};   // firma de URL \u2192 elemento resuelto (o null)
   var host, root, lastHref = "";
 
@@ -70,13 +70,17 @@
     var sig = raw ? JSON.stringify(raw) : null;
     if (sig === state.ctxSig) return;
     state.ctxSig = sig;
+    state.ctxError = "";
     if (!raw) { state.ctx = null; render(); return; }
     if (sig in resolved) { state.ctx = resolved[sig]; render(); return; }
     state.ctx = null; render();
     api("/resolve", { method: "POST", body: raw }).then(function (item) {
       resolved[sig] = item;
       if (state.ctxSig === sig) { state.ctx = item; render(); }
-    }).catch(function () { resolved[sig] = null; });
+    }).catch(function (e) {
+      resolved[sig] = null;
+      if (state.ctxSig === sig) { state.ctxError = e.message || "No se reconoció"; render(); }
+    });
   }
 
   // ---------- datos ----------
@@ -167,6 +171,8 @@
       html += '<span class="lbl" title="' + esc(ctx.name) + '">' + esc(ctx.key || ctx.name) + '</span>' +
         '<button class="go" data-a="start"' + (state.busy ? " disabled" : "") + '>\u25b6 Iniciar</button>' +
         '<button data-a="manual" title="Registrar tiempo a mano">+</button>';
+    } else if (state.ctxError) {
+      html += '<span class="muted" title="' + esc(state.ctxError) + '">\u26a0 Elemento no reconocido</span>';
     } else {
       html += '<span class="muted">Hoy ' + hm(me.today_seconds || 0) + '</span>';
     }

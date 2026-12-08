@@ -263,3 +263,29 @@ def test_has_access(monkeypatch):
     p = PlaneAPI()
     monkeypatch.setattr(p, "_get", lambda path, params=None: (_ for _ in ()).throw(NotFound(path)) if "sin" in path else {})
     assert p.has_access("con") is True and p.has_access("sin") is False
+
+
+def test_sesion_sin_proyecto_en_url(monkeypatch):
+    """Tarea abierta desde Inicio (?peekId=…): se busca en los proyectos de la persona."""
+    from app import plane as pl
+    P9, I9 = "99999999-9999-9999-9999-999999999999", "dddddddd-dddd-dddd-dddd-dddddddddddd"
+    rutas = {
+        "/projects/": [{"id": "otro", "is_member": True}, {"id": P9, "is_member": True}],
+        f"/projects/{P9}/issues/{I9}/": {"id": I9, "name": "Prueba", "sequence_id": 3, "module_ids": [], "label_ids": []},
+        f"/projects/{P9}/": {"name": "test", "identifier": "TEST"},
+    }
+
+    class R:
+        def __init__(self, data): self.status_code, self._d = (200, data) if data is not None else (404, None)
+        def json(self): return self._d
+
+    class C:
+        def __init__(self, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def get(self, url):
+            return R(rutas.get(url.split("/api/workspaces/thebrandstudio", 1)[1]))
+
+    monkeypatch.setattr(pl.httpx, "Client", C)
+    item = pl.resolve_with_session("session-id=x", None, I9, None)
+    assert item["project_id"] == P9 and item["key"] == "TEST-3" and item["project_name"] == "test"

@@ -214,6 +214,20 @@ def resolve_with_session(cookie: str, project_id: str | None, issue_id: str | No
                     project_id = str(d.get("project_id") or d.get("project") or "") or None
                     break
                 d = None
+        if issue_id and not project_id:
+            # Vistas del workspace (Inicio, Tu trabajo…): la URL no trae el proyecto. Se busca en los
+            # proyectos de la persona, con su sesión.
+            for p in _items(get("/projects/")):
+                pid = str(p.get("id") or "")
+                if not pid or p.get("is_member") is False:
+                    continue
+                for path in (f"/projects/{pid}/issues/{issue_id}/", f"/projects/{pid}/work-items/{issue_id}/"):
+                    cand = get(path)
+                    if cand and cand.get("id"):
+                        d, project_id = cand, pid
+                        break
+                if project_id:
+                    break
         if not issue_id or not project_id:
             raise NotFound(key or issue_id or "sin datos")
         if d is None:
