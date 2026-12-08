@@ -122,9 +122,10 @@ def project_without_key_member(item: dict) -> None:
     inner = (f"<p>Se registró tiempo en el proyecto <b>{name}</b>, pero la cuenta dueña de la API key "
              f"no es miembro de ese proyecto.</p>"
              f"<p>El registro funciona igual (se identificó con la sesión de la persona) y el reporte usa los "
-             f"nombres guardados al registrar. Para que los módulos y etiquetas se mantengan al día, agrega esa "
-             f"cuenta como miembro del proyecto en Plane → Settings → Members.</p>")
-    threading.Thread(target=send, args=(config.ADMIN_EMAILS, f"Plane: agrégate al proyecto {item.get('project_name') or ''}",
+             f"nombres guardados al registrar. Para que los módulos y etiquetas se mantengan al día, agrega a "
+             f"{html.escape(config.BOT_EMAIL or 'esa cuenta')} como miembro del proyecto en Plane → Settings → Members.</p>")
+    bot = config.BOT_EMAIL or "la cuenta de la API key"
+    threading.Thread(target=send, args=(config.ADMIN_EMAILS, f"Plane: agrega {bot} al proyecto {item.get('project_name') or ''}",
                                         _wrap("Proyecto sin acceso de la API key", inner)), daemon=True).start()
 
 

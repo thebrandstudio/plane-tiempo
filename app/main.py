@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, config, db, notify, reports
+from . import auth, config, db, notify, reports, webhooks
 from .plane import NotFound, api, resolve_with_session, start_warmer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -257,6 +257,21 @@ def test_email(user: dict = Depends(write_dep)) -> dict:
     if not ok:
         raise HTTPException(502, "No se pudo enviar; revisa los logs del servicio")
     return {"sent_to": user["email"]}
+
+
+@app.post(P + "/webhook")
+async def plane_webhook(request: Request) -> dict:
+    """Eventos de Plane (Workspace settings → Webhooks). Se valida la firma con WEBHOOK_SECRET."""
+    body = await request.body()
+    if not webhooks.valid_signature(body, request.headers.get("x-plane-signature")):
+        raise HTTPException(401, "Firma inválida")
+    try:
+        import json
+        payload = json.loads(body or b"{}")
+    except ValueError:
+        raise HTTPException(400, "JSON inválido")
+    webhooks.process(payload)
+    return {"ok": True}
 
 
 @app.exception_handler(HTTPException)

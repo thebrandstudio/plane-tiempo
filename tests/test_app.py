@@ -202,5 +202,36 @@ def test_respaldo_con_sesion(monkeypatch, fake_plane):
     assert keys.get(("Diseño Marca", "Branding")) == 5400
     import time
     time.sleep(0.2)
-    avisos = [s for s in fake_plane if "agrégate" in s[1]]
+    avisos = [s for s in fake_plane if "Diseño Marca" in s[1]]
     assert len(avisos) == 1 and avisos[0][0] == ["allan@bstt.mx"]
+
+
+def test_webhook_proyecto_nuevo(monkeypatch, fake_plane):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from app import webhooks
+    monkeypatch.setattr(config, "WEBHOOK_SECRET", "s3cr3t")
+    monkeypatch.setattr(config, "BOT_EMAIL", "desarrollo@bstt.mx")
+    intentos = []
+    monkeypatch.setattr(webhooks, "try_add_member", lambda pid: intentos.append(pid) or False)
+    body = json.dumps({"event": "project", "action": "create",
+                       "data": {"id": "33333333-3333-3333-3333-333333333333", "name": "Cliente Nuevo",
+                                "created_by": "u-diego"}}).encode()
+    firma = hmac.new(b"s3cr3t", body, hashlib.sha256).hexdigest()
+    c = TestClient(app)
+    assert c.post("/tiempo/webhook", content=body, headers={"X-Plane-Signature": "mala"}).status_code == 401
+    assert c.post("/tiempo/webhook", content=body, headers={"X-Plane-Signature": firma}).status_code == 200
+    time.sleep(0.3)
+    assert intentos == ["33333333-3333-3333-3333-333333333333"]
+    avisos = [s for s in fake_plane if "Cliente Nuevo" in s[1]]
+    assert len(avisos) == 1 and set(avisos[0][0]) == {"allan@bstt.mx", "diego@bstt.mx"}
+    assert "desarrollo@bstt.mx" in avisos[0][1]
+    # Si sí se pudo agregar, no hay correo
+    monkeypatch.setattr(webhooks, "try_add_member", lambda pid: True)
+    body2 = body.replace(b"Cliente Nuevo", b"Otro Cliente")
+    c.post("/tiempo/webhook", content=body2,
+           headers={"X-Plane-Signature": hmac.new(b"s3cr3t", body2, hashlib.sha256).hexdigest()})
+    time.sleep(0.3)
+    assert not [s for s in fake_plane if "Otro Cliente" in s[1]]

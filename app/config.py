@@ -19,6 +19,11 @@ PLANE_URL = os.environ.get("PLANE_URL", "https://panel.thebrandstudio.mx").rstri
 PUBLIC_URL = os.environ.get("PUBLIC_URL", PLANE_URL).rstrip("/")
 PLANE_API_KEY = os.environ.get("PLANE_API_KEY", "")
 PLANE_WORKSPACE = os.environ.get("PLANE_WORKSPACE", "thebrandstudio")
+# Webhook de Plane (proyectos nuevos): secreto que muestra Plane al crear el webhook
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
+# Cuenta técnica dueña de la API key y rol con el que se intenta agregar (15 = Member, 20 = Admin)
+BOT_EMAIL = os.environ.get("BOT_EMAIL", "").strip().lower()
+BOT_ROLE = int(os.environ.get("BOT_ROLE", "15") or 15)
 
 # --- Datos ---
 DB_PATH = os.environ.get("DB_PATH", "/data/tiempo.db")

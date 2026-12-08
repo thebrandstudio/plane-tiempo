@@ -70,7 +70,20 @@ Guarda y despliega. Hasta aquí Plane sigue funcionando igual: el dominio todav�
 En **plane** → **Domains**, edita `panel.thebrandstudio.mx`: servicio **`gateway`**, puerto **80**.
 Hazlo en un horario de poco uso. Es lo único que cambia lo que ve el equipo.
 
-### 5. Verificar
+### 5. Webhook para proyectos nuevos
+
+Para que la cuenta técnica (`BOT_EMAIL`, dueña de la API key) no se quede fuera de los proyectos que se creen después:
+
+- En Plane → **Workspace settings → Webhooks → Agregar webhook**.
+- **URL**: `https://panel.thebrandstudio.mx/tiempo/webhook`.
+- **Eventos**: solo **Project** (Proyectos).
+- Copia el **secreto** que muestra Plane y pégalo en Easypanel → tiempo → Environment → `WEBHOOK_SECRET`. Vuelve a desplegar.
+
+Al crearse un proyecto, el servicio intenta agregar a la cuenta técnica. Si Plane no lo permite, llega un correo a
+`ADMIN_EMAILS` y a quien creó el proyecto con el enlace a Miembros. En los Logs del servicio queda el resultado
+(`Agregar miembro al proyecto … → HTTP …`).
+
+### 6. Verificar
 
 ```bash
 curl -s https://panel.thebrandstudio.mx/ | grep -c "tiempo/widget.js"
