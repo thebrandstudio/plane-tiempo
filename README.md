@@ -145,6 +145,20 @@ docker run --rm -v plane_tiempo-data:/data -v "$PWD":/out alpine sh -c "cp /data
 Cada aviso se apaga con `NOTIFY_FORGOTTEN`, `NOTIFY_DAY` o `NOTIFY_WEEKLY` en `false`. El paro automático se
 desactiva dejando `AUTO_STOP_TIME` vacío.
 
+## Plantillas de correo
+
+Los cinco correos usan la plantilla de marca de `app/emails.py`: timer olvidado, timer detenido, día sin
+registro, resumen semanal y proyecto nuevo. Para revisarlas (solo `ADMIN_EMAILS`):
+
+- En el navegador, con sesión en Plane: `/tiempo/api/email-preview/1` a `/tiempo/api/email-preview/5`.
+- En tu bandeja: desde la consola del navegador, estando en Plane:
+
+```js
+fetch("/tiempo/api/test-email/samples", {method: "POST", credentials: "same-origin"}).then(r => r.json()).then(console.log)
+```
+
+Para usar el logo real en el encabezado, pon en `LOGO_URL` la URL pública de un PNG cuadrado (Gmail bloquea SVG).
+
 ## Seguridad
 
 - El usuario se identifica con su sesión de Plane: el servicio consulta `/api/users/me/` con la cookie del navegador.

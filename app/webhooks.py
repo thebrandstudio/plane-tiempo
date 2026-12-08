@@ -10,7 +10,7 @@ import threading
 
 import httpx
 
-from . import config, db, notify
+from . import config, db, emails, notify
 from .plane import api
 
 log = logging.getLogger("tiempo.webhook")
@@ -93,13 +93,8 @@ def handle_project_created(payload: dict) -> None:
     members_url = f"{config.PUBLIC_URL}/{config.PLANE_WORKSPACE}/projects/{pid}/settings/members"
     bot = config.BOT_EMAIL or "la cuenta técnica"
     to = list(dict.fromkeys(config.ADMIN_EMAILS + ([e] if (e := _creator_email(payload, data)) else [])))
-    inner = (f"<p>Se creó el proyecto <b>{html.escape(name)}</b> en Plane.</p>"
-             f"<p>Para que el registro de tiempo y el reporte funcionen completos, agrega a "
-             f"<b>{html.escape(bot)}</b> como miembro:</p>"
-             f'<p><a href="{members_url}" style="color:#3f76ff">Abrir Miembros del proyecto</a></p>'
-             f"<p style='color:#6b7280'>Mientras tanto, el equipo puede registrar tiempo igual; el reporte usará "
-             f"los nombres guardados al registrar.</p>")
-    notify.send(to, f"Plane: agrega {bot} al proyecto {name}", notify._wrap("Proyecto nuevo", inner))
+    subject, body = emails.project_needs_bot(name, bot, members_url, reason="new")
+    notify.send(to, subject, body)
 
 
 def process(payload: dict) -> None:

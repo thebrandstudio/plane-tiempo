@@ -8,7 +8,7 @@ import time
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 
-from . import config, db, reports
+from . import config, db, emails, reports
 
 log = logging.getLogger("tiempo.notify")
 
@@ -42,17 +42,6 @@ def send(to: list[str], subject: str, body_html: str) -> bool:
         return False
 
 
-def _wrap(title: str, inner: str) -> str:
-    return f"""<div style="font-family:Helvetica,Arial,sans-serif;color:#1f2937;max-width:640px">
-<h2 style="font-size:18px;margin:0 0 12px">{html.escape(title)}</h2>{inner}
-<p style="color:#6b7280;font-size:12px;margin-top:24px">Registro de tiempo · thebrandstudio®</p></div>"""
-
-
-def _link(path: str, text: str) -> str:
-    return f'<a href="{config.PUBLIC_URL}{path}" style="color:#3f76ff">{html.escape(text)}</a>'
-
-
-# ---------- reglas ----------
 def check_forgotten(now: datetime) -> None:
     late_h, late_m = config.hhmm(config.FORGOTTEN_LATE_TIME)
     local = now.astimezone(config.TZ)
@@ -67,13 +56,10 @@ def check_forgotten(now: datetime) -> None:
         u = users.get(e["user_id"])
         if not u:
             continue
-        started = db.parse(e["started_at"]).astimezone(config.TZ).strftime("%d/%m %H:%M")
-        what = html.escape(f"{e['issue_key'] or ''} {e['issue_name'] or ''}".strip())
-        inner = (f"<p>Hola {html.escape(u['name'])}, tu timer sigue corriendo desde el <b>{started}</b> "
-                 f"({elapsed_h:.1f} h) en <b>{what}</b>.</p>"
-                 f"<p>Si ya terminaste, detenlo y corrige la duración en "
-                 f"{_link('/tiempo/', 'Mis registros')} para no inflar las horas del proyecto.</p>")
-        if send([u["email"]], f"⏱ Timer olvidado: {e['issue_key'] or 'Plane'}", _wrap("Timer olvidado", inner)):
+        started = db.parse(e["started_at"]).astimezone(config.TZ).strftime("%d/%m · %H:%M")
+        subject, body = emails.timer_forgotten(u["name"], e["issue_key"] or "", e["issue_name"] or "", started,
+                                               reports.fmt_hm(int(elapsed_h * 3600)))
+        if send([u["email"]], subject, body):
             db.mark_forgotten(e["id"])
 
 
@@ -101,15 +87,10 @@ def check_auto_stop(now: datetime) -> None:
         u = users.get(e["user_id"])
         if not u:
             continue
-        started = db.parse(e["started_at"]).astimezone(config.TZ).strftime("%d/%m %H:%M")
-        what = html.escape(f"{e['issue_key'] or ''} {e['issue_name'] or ''}".strip())
-        inner = (f"<p>Hola {html.escape(u['name'])}, tu timer en <b>{what}</b> seguía corriendo y se detuvo "
-                 f"automáticamente a las <b>{config.AUTO_STOP_TIME}</b>.</p>"
-                 f"<p>Quedó registrado desde el {started}: <b>{reports.fmt_hm(closed['seconds'] or 0)}</b>.</p>"
-                 f"<p>Si dejaste de trabajar antes, corrige la duración en {_link('/tiempo/', 'Mis registros')} "
-                 f"para no inflar las horas del proyecto.</p>")
-        send([u["email"]], f"⏹ Timer detenido automáticamente: {e['issue_key'] or 'Plane'}",
-             _wrap("Timer detenido automáticamente", inner))
+        started = db.parse(e["started_at"]).astimezone(config.TZ).strftime("%d/%m · %H:%M")
+        subject, body = emails.timer_auto_stopped(u["name"], e["issue_key"] or "", e["issue_name"] or "", started,
+                                                  reports.fmt_hm(closed["seconds"] or 0), config.AUTO_STOP_TIME)
+        send([u["email"]], subject, body)
 
 
 def project_without_key_member(item: dict) -> None:
@@ -118,15 +99,10 @@ def project_without_key_member(item: dict) -> None:
     if db.meta_get(f"proj_sin_key:{pid}"):
         return
     db.meta_set(f"proj_sin_key:{pid}", db.iso(db.now_utc()))
-    name = html.escape(item.get("project_name") or pid)
-    inner = (f"<p>Se registró tiempo en el proyecto <b>{name}</b>, pero la cuenta dueña de la API key "
-             f"no es miembro de ese proyecto.</p>"
-             f"<p>El registro funciona igual (se identificó con la sesión de la persona) y el reporte usa los "
-             f"nombres guardados al registrar. Para que los módulos y etiquetas se mantengan al día, agrega a "
-             f"{html.escape(config.BOT_EMAIL or 'esa cuenta')} como miembro del proyecto en Plane → Settings → Members.</p>")
-    bot = config.BOT_EMAIL or "la cuenta de la API key"
-    threading.Thread(target=send, args=(config.ADMIN_EMAILS, f"Plane: agrega {bot} al proyecto {item.get('project_name') or ''}",
-                                        _wrap("Proyecto sin acceso de la API key", inner)), daemon=True).start()
+    bot = config.BOT_EMAIL or "la cuenta técnica"
+    members = f"{config.PUBLIC_URL}/{config.PLANE_WORKSPACE}/projects/{pid}/settings/members"
+    subject, body = emails.project_needs_bot(item.get("project_name") or pid, bot, members, reason="no_access")
+    threading.Thread(target=send, args=(config.ADMIN_EMAILS, subject, body), daemon=True).start()
 
 
 def is_workday(d: date) -> bool:
@@ -146,43 +122,36 @@ def check_day_without_log(now: datetime) -> None:
         u = db.user_by_email(email)
         if u and db.seconds_between(u["id"], a, b) > 0:
             continue
-        name = html.escape(u["name"]) if u else ""
-        inner = (f"<p>Hola {name}, hoy no hay horas registradas a tu nombre.</p>"
-                 f"<p>Si trabajaste en algún elemento, agrégalo desde el botón ⏱ en Plane "
-                 f"(opción <b>+ manual</b>) o revisa {_link('/tiempo/', 'Mis registros')}.</p>")
-        send([email], "⏱ Hoy no registraste horas", _wrap("Día sin registro", inner))
+        subject, body = emails.day_without_log(u["name"] if u else "", fecha_larga(today))
+        send([email], subject, body)
 
 
-def _table(headers: list[str], rows: list[list[str]]) -> str:
-    th = "".join(f'<th style="text-align:left;padding:6px 8px;border-bottom:2px solid #e5e7eb">{html.escape(h)}</th>'
-                 for h in headers)
-    trs = "".join("<tr>" + "".join(f'<td style="padding:6px 8px;border-bottom:1px solid #f3f4f6">{html.escape(c)}</td>'
-                                   for c in r) + "</tr>" for r in rows)
-    return f'<table style="border-collapse:collapse;width:100%;font-size:14px"><tr>{th}</tr>{trs}</table>'
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre"]
+DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def fecha_larga(d: date) -> str:
+    return f"{DIAS[d.weekday()]} {d.day} de {MESES[d.month - 1]}"
+
+
+def periodo(start: date, end: date) -> str:
+    if start.month == end.month:
+        return f"{start.day} al {end.day} de {MESES[end.month - 1]}"
+    return f"{start.day} de {MESES[start.month - 1]} al {end.day} de {MESES[end.month - 1]}"
 
 
 def weekly_summary_html(start: date, end: date) -> tuple[str, str]:
     by_project = reports.build(start, end, ["project"])
     by_module = reports.build(start, end, ["project", "module"])
     by_user = reports.build(start, end, ["user"])
-    title = f"Resumen de horas · {start.strftime('%d/%m')} al {end.strftime('%d/%m/%Y')}"
-    if not by_project["entries"]:
-        inner = "<p>No hubo horas registradas la semana pasada.</p>"
-    else:
-        inner = (f"<p>Total: <b>{reports.fmt_hm(by_project['total_seconds'])}</b> "
-                 f"en {by_project['entries']} registros.</p>"
-                 "<h3 style='font-size:15px'>Por proyecto</h3>"
-                 + _table(["Proyecto", "Horas"], [[g["keys"][0], reports.fmt_hm(g["seconds"])]
-                                                   for g in by_project["rows"]])
-                 + "<h3 style='font-size:15px'>Por proyecto y módulo</h3>"
-                 + _table(["Proyecto", "Módulo", "Horas"], [[g["keys"][0], g["keys"][1], reports.fmt_hm(g["seconds"])]
-                                                            for g in by_module["rows"]])
-                 + "<h3 style='font-size:15px'>Por persona</h3>"
-                 + _table(["Persona", "Horas"], [[g["keys"][0], reports.fmt_hm(g["seconds"])]
-                                                 for g in by_user["rows"]])
-                 + f"<p style='margin-top:16px'>Detalle y CSV: "
-                   f"{_link(f'/tiempo/reporte?from={start}&to={end}', 'abrir reporte')}</p>")
-    return title, _wrap(title, inner)
+    hm = reports.fmt_hm
+    return emails.weekly_summary(
+        periodo(start, end), hm(by_project["total_seconds"]), by_project["entries"],
+        [[g["keys"][0], hm(g["seconds"])] for g in by_project["rows"]],
+        [[g["keys"][0], g["keys"][1], hm(g["seconds"])] for g in by_module["rows"]],
+        [[g["keys"][0], hm(g["seconds"])] for g in by_user["rows"]],
+        f"{config.PUBLIC_URL}/tiempo/reporte?from={start}&to={end}")
 
 
 def check_weekly(now: datetime) -> None:
@@ -195,8 +164,8 @@ def check_weekly(now: datetime) -> None:
     db.meta_set("weekly", week_tag)
     end = local.date() - timedelta(days=1)       # domingo
     start = end - timedelta(days=6)              # lunes anterior
-    title, body = weekly_summary_html(start, end)
-    send(config.REPORT_EMAILS, f"📊 {title}", body)
+    subject, body = weekly_summary_html(start, end)
+    send(config.REPORT_EMAILS, subject, body)
 
 
 # ---------- bucle ----------

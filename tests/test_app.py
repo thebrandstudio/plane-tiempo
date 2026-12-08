@@ -105,7 +105,7 @@ def test_timer_olvidado(fake_plane):
         cx.execute("UPDATE entries SET started_at=? WHERE id=?", (old, run["id"]))
     notify.check_forgotten(db.now_utc())
     notify.check_forgotten(db.now_utc())  # no repite
-    olvidos = [s for s in fake_plane if "olvidado" in s[1]]
+    olvidos = [s for s in fake_plane if "sigue corriendo" in s[1]]
     assert len(olvidos) == 1 and olvidos[0][0] == ["diego@bstt.mx"]
     db.stop("u-diego")
 

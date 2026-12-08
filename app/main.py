@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, config, db, notify, reports, webhooks
+from . import auth, config, db, emails, notify, reports, webhooks
 from .plane import NotFound, api, resolve_with_session, start_warmer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -252,11 +252,56 @@ def report_csv(from_: str | None = Query(None, alias="from"), to: str | None = N
 def test_email(user: dict = Depends(write_dep)) -> dict:
     """Envía un correo de prueba al administrador que lo pide (para validar SMTP)."""
     auth.require_admin(user)
-    ok = notify.send([user["email"]], "Prueba de correo · registro de tiempo",
-                     notify._wrap("Prueba de correo", "<p>Si lees esto, el SMTP está bien configurado.</p>"))
+    subject, body = emails.test_message()
+    ok = notify.send([user["email"]], subject, body)
     if not ok:
         raise HTTPException(502, "No se pudo enviar; revisa los logs del servicio")
     return {"sent_to": user["email"]}
+
+
+def _samples(user: dict) -> list[tuple[str, str]]:
+    """Las cinco plantillas con datos de ejemplo (para revisarlas en Gmail o en el celular)."""
+    today = datetime.now(config.TZ).date()
+    bot = config.BOT_EMAIL or "desarrollo@bstt.mx"
+    members = f"{config.PUBLIC_URL}/{config.PLANE_WORKSPACE}/projects"
+    return [
+        emails.timer_forgotten(user["name"], "VITTALI-115", "Agendar la sesión con el cliente", "08/12 · 09:40", "5h 05m"),
+        emails.timer_auto_stopped(user["name"], "VITTALI-115", "Agendar la sesión con el cliente", "08/12 · 16:10",
+                                  "2h 50m", config.AUTO_STOP_TIME or "19:00"),
+        emails.day_without_log(user["name"], notify.fecha_larga(today)),
+        emails.weekly_summary(
+            notify.periodo(today - timedelta(days=7), today - timedelta(days=1)), "38h 20m", 41,
+            [["Vittali × thebrandstudio® — Sitio web", "22h 10m"], ["CIFUNHI × thebrandstudio® — Sitio web", "16h 10m"]],
+            [["Vittali × thebrandstudio® — Sitio web", "Diseño", "14h 30m"],
+             ["Vittali × thebrandstudio® — Sitio web", "Desarrollo", "7h 40m"],
+             ["CIFUNHI × thebrandstudio® — Sitio web", "Desarrollo", "16h 10m"]],
+            [["Diego", "18h 05m"], ["Rodrigo", "12h 45m"], ["Allan", "7h 30m"]],
+            f"{config.PUBLIC_URL}/tiempo/reporte"),
+        emails.project_needs_bot("Cliente nuevo × thebrandstudio® — Sitio web", bot, members, reason="new"),
+    ]
+
+
+@app.post(P + "/api/test-email/samples")
+def test_email_samples(user: dict = Depends(write_dep)) -> dict:
+    """Envía al administrador las cinco plantillas con datos de ejemplo."""
+    auth.require_admin(user)
+    sent = 0
+    for subject, body in _samples(user):
+        if notify.send([user["email"]], f"[Muestra] {subject}", body):
+            sent += 1
+    if not sent:
+        raise HTTPException(502, "No se pudo enviar; revisa los logs del servicio")
+    return {"sent_to": user["email"], "sent": sent}
+
+
+@app.get(P + "/api/email-preview/{n}")
+def email_preview(n: int, user: dict = Depends(user_dep)) -> Response:
+    """Vista previa en el navegador de la plantilla n (1 a 5), solo administradores."""
+    auth.require_admin(user)
+    samples = _samples(user)
+    if not 1 <= n <= len(samples):
+        raise HTTPException(404, "No existe esa plantilla")
+    return Response(samples[n - 1][1], media_type="text/html; charset=utf-8")
 
 
 @app.post(P + "/webhook")
