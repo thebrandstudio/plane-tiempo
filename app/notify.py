@@ -77,6 +77,41 @@ def check_forgotten(now: datetime) -> None:
             db.mark_forgotten(e["id"])
 
 
+def check_auto_stop(now: datetime) -> None:
+    """Detiene a la hora AUTO_STOP_TIME los timers iniciados antes de esa hora y avisa por correo.
+
+    Los timers iniciados después (trabajo nocturno) no se tocan hasta el corte del día siguiente;
+    para esos queda el aviso de timer olvidado por duración.
+    """
+    if not config.AUTO_STOP_TIME:
+        return
+    h, m = config.hhmm(config.AUTO_STOP_TIME)
+    local = now.astimezone(config.TZ)
+    cutoff = local.replace(hour=h, minute=m, second=0, microsecond=0)
+    if local < cutoff:
+        return
+    users = db.users()
+    label = f"detenido automáticamente a las {config.AUTO_STOP_TIME}"
+    for e in db.running_all():
+        if db.parse(e["started_at"]) >= cutoff:
+            continue
+        closed = db.auto_stop(e["id"], cutoff, label)
+        if not closed:
+            continue
+        u = users.get(e["user_id"])
+        if not u:
+            continue
+        started = db.parse(e["started_at"]).astimezone(config.TZ).strftime("%d/%m %H:%M")
+        what = html.escape(f"{e['issue_key'] or ''} {e['issue_name'] or ''}".strip())
+        inner = (f"<p>Hola {html.escape(u['name'])}, tu timer en <b>{what}</b> seguía corriendo y se detuvo "
+                 f"automáticamente a las <b>{config.AUTO_STOP_TIME}</b>.</p>"
+                 f"<p>Quedó registrado desde el {started}: <b>{reports.fmt_hm(closed['seconds'] or 0)}</b>.</p>"
+                 f"<p>Si dejaste de trabajar antes, corrige la duración en {_link('/tiempo/', 'Mis registros')} "
+                 f"para no inflar las horas del proyecto.</p>")
+        send([u["email"]], f"⏹ Timer detenido automáticamente: {e['issue_key'] or 'Plane'}",
+             _wrap("Timer detenido automáticamente", inner))
+
+
 def is_workday(d: date) -> bool:
     return d.weekday() < 5 and d.isoformat() not in config.HOLIDAYS
 
@@ -152,7 +187,8 @@ def _loop() -> None:
     log.info("Programador de notificaciones activo")
     while True:
         now = db.now_utc()
-        for enabled, fn in ((config.NOTIFY_FORGOTTEN, check_forgotten),
+        for enabled, fn in ((True, check_auto_stop),
+                            (config.NOTIFY_FORGOTTEN, check_forgotten),
                             (config.NOTIFY_DAY, check_day_without_log),
                             (config.NOTIFY_WEEKLY, check_weekly)):
             if not enabled:

@@ -119,11 +119,13 @@ docker run --rm -v plane_tiempo-data:/data -v "$PWD":/out alpine sh -c "cp /data
 
 | Aviso | Quién lo recibe | Cuándo |
 |---|---|---|
-| Timer olvidado | La persona del timer | Lleva más de `FORGOTTEN_MAX_HOURS` (4 h), o sigue corriendo después de `FORGOTTEN_LATE_TIME` (20:00) con 30+ min. Una vez por timer. |
-| Día sin registro | Cada correo en `TEAM_EMAILS` con 0 h ese día | Lunes a viernes a las `DAY_END_TIME` (18:30), excepto `HOLIDAYS`. |
-| Resumen semanal | `REPORT_EMAILS` | Lunes a las `WEEKLY_TIME` (08:00), con las horas de lunes a domingo anteriores. |
+| Timer olvidado | La persona del timer | Lleva más de `FORGOTTEN_MAX_HOURS` (5 h), o sigue corriendo después de `FORGOTTEN_LATE_TIME` (18:30) con 30+ min. Una vez por timer. |
+| Timer detenido automáticamente | La persona del timer | A las `AUTO_STOP_TIME` (19:00), todos los días: detiene los timers iniciados antes de esa hora, los cierra a las 19:00 y marca la nota. Los iniciados después de las 19:00 no se tocan hasta el corte del día siguiente. |
+| Día sin registro | Cada correo en `TEAM_EMAILS` con 0 h ese día | Lunes a viernes a las `DAY_END_TIME` (17:30), excepto `HOLIDAYS`. |
+| Resumen semanal | `REPORT_EMAILS` | Lunes a las `WEEKLY_TIME` (08:30), con las horas de lunes a domingo anteriores. |
 
-Cada aviso se apaga con `NOTIFY_FORGOTTEN`, `NOTIFY_DAY` o `NOTIFY_WEEKLY` en `false`.
+Cada aviso se apaga con `NOTIFY_FORGOTTEN`, `NOTIFY_DAY` o `NOTIFY_WEEKLY` en `false`. El paro automático se
+desactiva dejando `AUTO_STOP_TIME` vacío.
 
 ## Seguridad
 

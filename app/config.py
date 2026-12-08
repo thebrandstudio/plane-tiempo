@@ -41,10 +41,12 @@ SMTP_SECURITY = os.environ.get("SMTP_SECURITY", "starttls").strip().lower()  # s
 NOTIFY_FORGOTTEN = _bool("NOTIFY_FORGOTTEN", True)
 NOTIFY_DAY = _bool("NOTIFY_DAY", True)
 NOTIFY_WEEKLY = _bool("NOTIFY_WEEKLY", True)
-FORGOTTEN_MAX_HOURS = float(os.environ.get("FORGOTTEN_MAX_HOURS", "4") or 4)
-FORGOTTEN_LATE_TIME = os.environ.get("FORGOTTEN_LATE_TIME", "20:00")
-DAY_END_TIME = os.environ.get("DAY_END_TIME", "18:30")
-WEEKLY_TIME = os.environ.get("WEEKLY_TIME", "08:00")  # lunes
+FORGOTTEN_MAX_HOURS = float(os.environ.get("FORGOTTEN_MAX_HOURS", "5") or 5)
+FORGOTTEN_LATE_TIME = os.environ.get("FORGOTTEN_LATE_TIME", "18:30")
+DAY_END_TIME = os.environ.get("DAY_END_TIME", "17:30")
+# Paro automático: todo timer iniciado antes de esta hora se detiene a esta hora (vacío = desactivado)
+AUTO_STOP_TIME = os.environ.get("AUTO_STOP_TIME", "19:00").strip()
+WEEKLY_TIME = os.environ.get("WEEKLY_TIME", "08:30")  # lunes
 HOLIDAYS = set(x.strip() for x in os.environ.get("HOLIDAYS", "").split(",") if x.strip())  # AAAA-MM-DD
 
 SCHEDULER_ENABLED = _bool("SCHEDULER_ENABLED", True)

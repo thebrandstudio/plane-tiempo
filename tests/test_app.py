@@ -29,6 +29,7 @@ USERS = {
 
 @pytest.fixture(autouse=True)
 def fake_plane(monkeypatch):
+    db.init()
     monkeypatch.setattr(auth, "fetch_me", lambda cookie: USERS.get(cookie.split("=", 1)[-1]))
     auth._CACHE.clear()
     monkeypatch.setattr(api, "projects", lambda force=False: {P1: {"id": P1, "name": "Vittali", "identifier": "VITT"}})
@@ -116,8 +117,8 @@ def test_dia_sin_registro_y_semanal(fake_plane):
     # Allan y Diego registraron "hoy" en las pruebas anteriores solo si hoy es 2026-12-08; la regla no debe duplicar
     notify.check_day_without_log(now)
     assert len([s for s in fake_plane if "no registraste" in s[1]]) == len(dests)
-    # Resumen semanal: lunes 08:05
-    monday = datetime(2026, 12, 14, 8, 5, tzinfo=config.TZ)
+    # Resumen semanal: lunes 08:35
+    monday = datetime(2026, 12, 14, 8, 35, tzinfo=config.TZ)
     notify.check_weekly(monday)
     notify.check_weekly(monday)
     semanales = [s for s in fake_plane if s[1].startswith("📊")]
@@ -129,3 +130,36 @@ def test_aggregate_multi():
     rows = [{"project": "A", "module": ["M1", "M2"], "label": [], "user": "x", "issue": "i", "seconds": 3600}]
     res = reports.aggregate(rows, ["module"])
     assert res["total_seconds"] == 3600 and len(res["rows"]) == 2 and res["overlap_note"]
+
+
+def test_paro_automatico(fake_plane):
+    from datetime import time as dtime
+    db.stop("u-diego")
+    with client("diego") as c:
+        c.post("/tiempo/api/start", json={"project_id": P1, "issue_id": I1}, headers=ORIGIN)
+    run = db.running("u-diego")
+    hoy = datetime.now(config.TZ).date()
+    inicio = datetime.combine(hoy, dtime(17, 0), tzinfo=config.TZ)
+    with db.conn() as cx:
+        cx.execute("UPDATE entries SET started_at=? WHERE id=?", (db.iso(inicio), run["id"]))
+    # 18:59: no hace nada
+    notify.check_auto_stop(datetime.combine(hoy, dtime(18, 59), tzinfo=config.TZ))
+    assert db.running("u-diego") is not None
+    # 19:01: lo detiene a las 19:00 exactas (2 h) y avisa una sola vez
+    notify.check_auto_stop(datetime.combine(hoy, dtime(19, 1), tzinfo=config.TZ))
+    notify.check_auto_stop(datetime.combine(hoy, dtime(19, 2), tzinfo=config.TZ))
+    assert db.running("u-diego") is None
+    e = db.get_entry(run["id"])
+    assert e["seconds"] == 7200 and "automáticamente" in e["note"]
+    avisos = [s for s in fake_plane if "detenido" in s[1]]
+    assert len(avisos) == 1 and avisos[0][0] == ["diego@bstt.mx"]
+    # Un timer iniciado a las 19:30 no se detiene esa noche
+    with client("diego") as c:
+        c.post("/tiempo/api/start", json={"project_id": P1, "issue_id": I1}, headers=ORIGIN)
+    run2 = db.running("u-diego")
+    with db.conn() as cx:
+        cx.execute("UPDATE entries SET started_at=? WHERE id=?",
+                   (db.iso(datetime.combine(hoy, dtime(19, 30), tzinfo=config.TZ)), run2["id"]))
+    notify.check_auto_stop(datetime.combine(hoy, dtime(21, 0), tzinfo=config.TZ))
+    assert db.running("u-diego") is not None
+    db.stop("u-diego")

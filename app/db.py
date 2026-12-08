@@ -205,6 +205,18 @@ def seconds_between(user_id: str, start_utc: datetime, end_utc: datetime) -> int
     return total
 
 
+def auto_stop(entry_id: int, end: datetime, label: str) -> dict | None:
+    """Cierra un timer que sigue corriendo a la hora `end` y lo marca en la nota."""
+    with conn() as c:
+        r = c.execute("SELECT * FROM entries WHERE id=? AND ended_at IS NULL", (entry_id,)).fetchone()
+        if not r:
+            return None
+        _close(c, r, max(end, parse(r["started_at"])))
+        note = f"{r['note']} · {label}" if r["note"] else label
+        c.execute("UPDATE entries SET note=?, forgotten_notified=1 WHERE id=?", (note, entry_id))
+        return dict(c.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone())
+
+
 def mark_forgotten(entry_id: int) -> None:
     with conn() as c:
         c.execute("UPDATE entries SET forgotten_notified=1 WHERE id=?", (entry_id,))
