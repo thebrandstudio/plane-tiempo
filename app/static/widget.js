@@ -1,6 +1,6 @@
 /* plane-tiempo \u00b7 widget \u25b6/\u23f8 inyectado en Plane por el gateway.
    Vive en un Shadow DOM flotante (abajo a la derecha) para no depender del HTML interno de Plane:
-   si Plane cambia su interfaz, el widget sigue funcionando; solo usa la URL para saber qu\u00e9 elemento est\u00e1 abierto. */
+   si Plane cambia su interfaz, el widget sigue funcionando; usa la ventana de la tarea (o la URL) para saber qu\u00e9 elemento est\u00e1 abierto. */
 (function () {
   "use strict";
   if (window.__tbsTiempo) return;
@@ -65,11 +65,45 @@
     return out;
   }
 
+  // ---------- contexto: la ventana de la tarea abierta (vista lateral o p\u00e1gina completa) ----------
+  // Plane no cambia la URL al abrir la vista lateral, as\u00ed que se lee la ventana: la fila de botones
+  // ("Adjuntar") y la clave propia, que es la \u00faltima clave que aparece ANTES de esa fila (antes va la
+  // del padre; despu\u00e9s, el campo "Padre" y las subtareas).
+  var ATTACH = /^(Adjuntar|Attach)$/i;
+  function findAnchor() {
+    var btns = document.querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (!ATTACH.test((b.textContent || "").trim()) || !b.offsetParent) continue;
+      var outer = (b.parentElement && b.parentElement.closest("[role=presentation]")) || b;
+      var wrap = outer.parentElement;
+      if (wrap && wrap.parentElement) return wrap;
+    }
+    return null;
+  }
+  function readDom(a) {
+    if (!a) return null;
+    var cands = document.querySelectorAll("button");
+    var key = null;
+    for (var i = 0; i < cands.length; i++) {
+      var el = cands[i];
+      if (el.children.length) continue;
+      var t = (el.textContent || "").trim();
+      if (!KEY.test(t)) continue;
+      if (a.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) key = t.toUpperCase();
+      else break;
+    }
+    return key ? { project_id: null, issue_id: null, key: key } : null;
+  }
+
+  var anchor = null;
   function updateContext() {
-    var raw = readUrl();
+    anchor = findAnchor();
+    var raw = readDom(anchor) || readUrl();
     var sig = raw ? JSON.stringify(raw) : null;
     if (sig === state.ctxSig) return;
     state.ctxSig = sig;
+    state.manual = false;
     state.ctxError = "";
     if (!raw) { state.ctx = null; render(); return; }
     if (sig in resolved) { state.ctx = resolved[sig]; render(); return; }
@@ -79,7 +113,7 @@
       if (state.ctxSig === sig) { state.ctx = item; render(); }
     }).catch(function (e) {
       resolved[sig] = null;
-      if (state.ctxSig === sig) { state.ctxError = e.message || "No se reconoció"; render(); }
+      if (state.ctxSig === sig) { state.ctxError = e.message || "No se reconoci\u00f3"; render(); }
     });
   }
 
@@ -143,6 +177,7 @@
 
   function render() {
     if (!root) return;
+    try { renderInline(); } catch (e) { /* si Plane cambia su HTML, queda la p\u00edldora */ }
     var me = state.me;
     if (!me || SKIP.test(location.pathname)) { root.innerHTML = ""; return; }
     var run = me.running, ctx = state.ctx, html = "";
@@ -181,11 +216,68 @@
     root.innerHTML = '<div class="w">' + html + '</div>';
   }
 
+  // ---------- bot\u00f3n dentro de la ventana de la tarea ----------
+  var inlineHost = null, inlineRoot = null;
+  var INLINE_CSS = [
+    ":host{all:initial;display:inline-flex;vertical-align:middle}",
+    "button{font:500 13px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;cursor:pointer;",
+    "display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:6px;",
+    "border:1px solid rgba(0,0,0,.15);background:#fff;color:#1f2937}",
+    "button:hover{background:#f3f4f6}",
+    "button.on{background:#fef2f2;border-color:#fca5a5;color:#b91c1c}",
+    "button:disabled{opacity:.6;cursor:default}",
+    ".t{font-variant-numeric:tabular-nums}",
+  ].join("");
+  function renderInline() {
+    var me = state.me, ctx = state.ctx;
+    if (!anchor || !me || !state.ctxSig) {
+      if (inlineHost && inlineHost.isConnected) inlineHost.remove();
+      return;
+    }
+    if (!inlineHost) {
+      inlineHost = document.createElement("span");
+      inlineHost.id = "tbs-tiempo-inline";
+      inlineHost.style.marginLeft = "8px";
+      var sr = inlineHost.attachShadow({ mode: "open" });
+      var st = document.createElement("style"); st.textContent = INLINE_CSS;
+      inlineRoot = document.createElement("span");
+      sr.appendChild(st); sr.appendChild(inlineRoot);
+      inlineRoot.addEventListener("click", function (ev) {
+        var b = ev.target.closest("[data-a]"); if (!b) return;
+        ev.stopPropagation();
+        var a = b.getAttribute("data-a");
+        if (a === "start") startTimer(); else if (a === "stop") stopTimer();
+        else if (a === "manual") { state.manual = true; state.error = ""; render(); }
+      });
+      inlineRoot.addEventListener("keydown", function (ev) { ev.stopPropagation(); });
+    }
+    var strays = document.querySelectorAll("#tbs-tiempo-inline");  // copias sin vida si Plane re-dibuja la fila
+    for (var k = 0; k < strays.length; k++) if (strays[k] !== inlineHost) strays[k].remove();
+    if (!inlineHost.isConnected || inlineHost.previousSibling !== anchor) {
+      anchor.parentElement.insertBefore(inlineHost, anchor.nextSibling);
+    }
+    var run = me.running, h;
+    if (!ctx) {
+      h = '<button disabled title="' + esc(state.ctxError || "") + '">' + (state.ctxError ? "\u26a0 Sin timer" : "\u23f1 \u2026") + "</button>";
+    } else if (run && run.issue_id === ctx.issue_id) {
+      h = '<button class="on" data-a="stop" title="Detener"' + (state.busy ? " disabled" : "") +
+          '>\u23f8 <span class="t" data-el="iclock">' + hms(run.elapsed || 0) + "</span></button>";
+    } else {
+      h = '<button data-a="start"' + (state.busy ? " disabled" : "") + ' title="' +
+          (run ? "Detener el timer actual e iniciar en " : "Iniciar timer en ") + esc(ctx.key || "") + '">\u25b6 Iniciar tiempo</button>' +
+          '<button data-a="manual" title="Registrar tiempo a mano" style="margin-left:6px;padding:0 8px">+</button>';
+    }
+    inlineRoot.innerHTML = h;
+  }
+
   function tick() {
     var run = state.me && state.me.running;
     if (!run || !root) return;
+    var t = hms((run.elapsed || 0) + (Date.now() - meAt) / 1000);
     var el = root.querySelector("[data-el=clock]");
-    if (el) el.textContent = hms((run.elapsed || 0) + (Date.now() - meAt) / 1000);
+    if (el) el.textContent = t;
+    var il = inlineRoot && inlineRoot.querySelector("[data-el=iclock]");
+    if (il) il.textContent = t;
   }
 
   function mount() {
@@ -223,7 +315,12 @@
     loadMe();
     setInterval(function () {
       if (!host.isConnected && document.body) document.body.appendChild(host);  // React pudo re-dibujar el body
-      if (location.href !== lastHref) { lastHref = location.href; state.manual = false; updateContext(); render(); }
+      if (location.href !== lastHref) lastHref = location.href;
+      var before = anchor, sigBefore = state.ctxSig;
+      updateContext();
+      if (anchor !== before || state.ctxSig !== sigBefore || (inlineHost && anchor &&
+          (!inlineHost.isConnected || inlineHost.previousSibling !== anchor ||
+           document.querySelectorAll("#tbs-tiempo-inline").length > 1))) render();
       tick();
     }, 500);
     setInterval(function () { if (!document.hidden) loadMe(); }, 60000);
