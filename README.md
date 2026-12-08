@@ -128,6 +128,9 @@ docker run --rm -v plane_tiempo-data:/data -v "$PWD":/out alpine sh -c "cp /data
 - **Si una actualización de Plane cambia sus URLs**, el widget puede dejar de detectar el elemento abierto.
   Plane sigue funcionando; se ajusta `readUrl()` en `app/static/widget.js`.
 - **SMTP**: usa los mismos datos que Plane (god-mode → Email). Si cambias el SMTP en Plane, actualízalo aquí también.
+- **Rendimiento**: si la API de Plane corre con `GUNICORN_WORKERS: 1`, atiende una petición a la vez. La precarga
+  de este servicio deja `PLANE_BG_INTERVAL` (4 s) entre peticiones y se repite cada `PLANE_WARM_EVERY` (30 min).
+  Subir `GUNICORN_WORKERS` a 2–3 en el compose de Plane mejora la velocidad para todo el equipo si el VPS tiene RAM.
 - **Logs**: Easypanel → plane → tiempo → Logs. Los correos enviados y los errores quedan registrados ahí.
 
 ## Reglas de los correos

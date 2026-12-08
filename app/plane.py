@@ -3,6 +3,7 @@
 Usa una API key de un administrador que sea miembro de todos los proyectos.
 Todo se guarda en caché para respetar el límite de ~60 peticiones/minuto de Plane.
 """
+import os
 import threading
 import time
 
@@ -11,8 +12,13 @@ import httpx
 from . import config
 
 UUID_LEN = 36
-_CACHE_TTL = 600        # 10 min
+_CACHE_TTL = 1800       # 30 min
 _MIN_INTERVAL = 1.1     # s entre peticiones (límite de Plane)
+# La API de Plane puede tener un solo worker (GUNICORN_WORKERS=1): la precarga en segundo plano
+# deja más aire entre peticiones para no hacer esperar al equipo.
+_BG_INTERVAL = float(os.environ.get("PLANE_BG_INTERVAL", "4") or 4)
+_WARM_EVERY = int(os.environ.get("PLANE_WARM_EVERY", "1800") or 1800)  # s entre precargas
+_DENIED_TTL = 3600      # no reintentar proyectos sin acceso durante 1 h
 
 
 class NotFound(Exception):
@@ -25,6 +31,8 @@ class PlaneAPI:
         self._client = httpx.Client(timeout=20, headers={"X-API-Key": config.PLANE_API_KEY,
                                                          "Accept": "application/json"})
         self._last = 0.0
+        self._local = threading.local()      # .background = True en el hilo de precarga
+        self._denied: dict[str, float] = {}  # proyectos sin acceso → hasta cuándo no reintentar
         self._req_lock = threading.Lock()
         self._lock = threading.Lock()
         self._projects: tuple[float, dict] | None = None
@@ -36,7 +44,8 @@ class PlaneAPI:
             raise RuntimeError("Falta PLANE_API_KEY")
         for attempt in range(4):
             with self._req_lock:
-                wait = self._last + _MIN_INTERVAL - time.time()
+                gap = _BG_INTERVAL if getattr(self._local, "background", False) else _MIN_INTERVAL
+                wait = self._last + gap - time.time()
                 if wait > 0:
                     time.sleep(wait)
                 self._last = time.time()
@@ -83,6 +92,16 @@ class PlaneAPI:
             hit = self._indexes.get(project_id)
             if not force and hit and hit[0] > time.time():
                 return hit[1]
+            if self._denied.get(project_id, 0) > time.time():
+                raise NotFound(project_id)
+        try:
+            return self._load_index(project_id)
+        except NotFound:
+            with self._lock:
+                self._denied[project_id] = time.time() + _DENIED_TTL
+            raise
+
+    def _load_index(self, project_id: str) -> dict:
         issues = {}
         for it in self._list(f"/projects/{project_id}/issues/"):
             labels = it.get("labels") or it.get("label_ids") or []
@@ -115,6 +134,8 @@ class PlaneAPI:
         """
         try:
             self._get(f"/projects/{project_id}/issues/", {"per_page": 1})
+            with self._lock:
+                self._denied.pop(project_id, None)
             return True
         except NotFound:
             return False
@@ -254,11 +275,12 @@ def resolve_with_session(cookie: str, project_id: str | None, issue_id: str | No
 
 
 def _warm_loop() -> None:
-    """Precarga proyectos y elementos cada ~9 min para que el widget responda al instante."""
+    """Precarga proyectos y elementos (cada PLANE_WARM_EVERY s), despacio para no saturar la API de Plane."""
     import logging
     log = logging.getLogger("tiempo.plane")
     while True:
         sin_acceso = []
+        api._local.background = True
         try:
             for pid, p in api.projects(force=True).items():
                 try:
@@ -269,9 +291,11 @@ def _warm_loop() -> None:
                     log.exception("No se pudo precargar el proyecto %s", p.get("name") or pid)
         except Exception:
             log.exception("No se pudo obtener la lista de proyectos de Plane")
+        finally:
+            api._local.background = False
         if sin_acceso:
             log.info("La cuenta de la API key no es miembro de: %s", ", ".join(sorted(sin_acceso)))
-        time.sleep(540)
+        time.sleep(_WARM_EVERY)
 
 
 def start_warmer() -> None:

@@ -21,6 +21,9 @@ configs:
     content: |
       map $$http_upgrade $$connection_upgrade { default upgrade; '' close; }
       map $$http_x_forwarded_proto $$fwd_proto { default $$http_x_forwarded_proto; '' $$scheme; }
+      # Solo las páginas HTML se piden sin comprimir (para insertar el cargador); JS, CSS y la API
+      # siguen llegando comprimidos desde Plane.
+      map $$http_accept $$upstream_ae { ~text/html ""; default $$http_accept_encoding; }
 
       server {
         listen 80;
@@ -59,7 +62,7 @@ configs:
           # Inyección del widget (solo en respuestas HTML). El cargador se borra a sí mismo antes de que
           # React hidrate la página (si React ve una etiqueta ajena, descarta el HTML: errores #418/#423)
           # y carga el widget cuando la app ya arrancó.
-          proxy_set_header Accept-Encoding "";
+          proxy_set_header Accept-Encoding $$upstream_ae;
           sub_filter '</head>' '<script>(function(){var c=document.currentScript;if(c)c.remove();function l(){if(window.__tbsTiempo)return;var s=document.createElement("script");s.src="/tiempo/widget.js";s.async=true;document.head.appendChild(s);}if(document.readyState==="complete")setTimeout(l,1500);else window.addEventListener("load",function(){setTimeout(l,1500);});})();</script></head>';
           sub_filter_once on;
         }
