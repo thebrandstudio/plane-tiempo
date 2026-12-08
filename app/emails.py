@@ -65,7 +65,7 @@ def layout(title: str, body: str, button: tuple[str, str] | None = None, prehead
 <tr><td style="padding:18px 20px 20px">
  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
   <td style="border-top:1px solid {LINE};padding-top:14px;font:400 11px/1.6 {FONT};color:{FAINT}">
-   thebrandstudio® · Pachuca, Hidalgo<br>Aviso automático del registro de tiempo de Plane · thebrandstudio®.
+   thebrandstudio® · Pachuca, Hidalgo<br>Aviso automático del registro de tiempo de Plane.
   </td></tr></table>
 </td></tr>
 </table>
