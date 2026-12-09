@@ -124,6 +124,18 @@ docker run --rm -v plane_tiempo_tiempo-data:/data -v "$PWD":/out alpine sh -c "c
 ```
 
   Revisa el nombre real del volumen con `docker volume ls | grep tiempo`.
+- **Cambios al gateway**: Docker Compose no recrea el contenedor cuando cambia el contenido de un `configs`.
+  Después de modificar `gateway_conf` en el compose y desplegar, recrea el gateway y verifica:
+
+```bash
+docker compose -f /etc/easypanel/projects/plane/plane/code/docker-compose.yml -f /etc/easypanel/projects/plane/plane/code/docker-compose.override.yml -p plane_plane up -d --force-recreate --no-deps gateway
+```
+```bash
+curl -s https://panel.thebrandstudio.mx/ | grep -o 'tiempo/widget.js\|currentScript' | sort -u
+```
+
+  Deben salir `currentScript` y `tiempo/widget.js`. Si solo sale `tiempo/widget.js`, el gateway sigue con el cargador
+  viejo, que provoca los errores #418/#423 de React y hace que el botón aparezca solo a veces.
 - **Actualizar Plane**: si reemplazas el compose completo (por ejemplo, reaplicando la plantilla), vuelve a
   pegar los bloques marcados `thebrandstudio® tiempo`. Conviene fijar versiones de las imágenes de Plane en
   lugar de `:stable` para que nada cambie sin que lo decidas.
