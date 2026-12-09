@@ -48,6 +48,8 @@ En el proyecto **plane** → **+ Service** → **App**, nombre exacto: **`tiempo
 - **Environment**: copia `.env.example` y llena los valores. `PLANE_API_KEY` y `SMTP_PASSWORD` se escriben
   solo aquí.
 - **Mounts**: Volume, nombre `tiempo-data`, ruta `/data`. Sin esto, los registros se pierden en cada despliegue.
+  Compruébalo después de desplegar: `docker service inspect plane_tiempo --format '{{json .Spec.TaskTemplate.ContainerSpec.Mounts}}'`
+  debe mostrar `"Target":"/data"` (no `null`).
 - **Domains**: ninguno. El servicio solo se usa a través del gateway.
 - **Deploy**.
 
@@ -118,7 +120,7 @@ exactamente como antes. Los registros de horas no se tocan.
 - **Respaldo**: el volumen `tiempo-data` contiene todo (`tiempo.db`). Desde el host:
 
 ```bash
-docker run --rm -v plane_tiempo-data:/data -v "$PWD":/out alpine sh -c "cp /data/tiempo.db /out/tiempo-$(date +%F).db"
+docker run --rm -v plane_tiempo_tiempo-data:/data -v "$PWD":/out alpine sh -c "cp /data/tiempo.db /out/tiempo-$(date +%F).db"
 ```
 
   Revisa el nombre real del volumen con `docker volume ls | grep tiempo`.
